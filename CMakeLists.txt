@@ -334,6 +334,11 @@ else()
         "${SRC_DIR}/platform/posix/include"
         "${SRC_DIR}/platform/posix/include_cased"
         "${CMAKE_BINARY_DIR}/dxsdk")
+    # The xWMA decoder of snd_driver_sdl2.cpp (third_party/wmav2, FFmpeg's wmav2, LGPL 2.1): XAudio2 decodes the RAM
+    # sounds' WMA itself. Its own library, so the engine's flags (the forced compat.h) stay out of it.
+    add_library(wmav2 STATIC "${CMAKE_CURRENT_SOURCE_DIR}/third_party/wmav2/wmav2.cpp")
+    target_include_directories(wmav2 INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+    target_link_libraries(BO1Zombies PRIVATE wmav2)
     # Windows-only sources the posix/switch platform layer replaces (docs/PORTING.md, phase 4):
     # - win_syscon.cpp (the Win32 console window; posix_syscon.cpp is the terminal) and win_mini_dumper.cpp (dbghelp
     #   minidumps, token privileges; posix_main.cpp keeps its started flag);
@@ -591,6 +596,11 @@ else()
                        "${SRC_DIR}/platform/posix/snd_adpcm.cpp")
         target_include_directories(adpcm_test PRIVATE "${SRC_DIR}")
         target_compile_options(adpcm_test PRIVATE -Wall -Wextra)
+        # The xWMA decoder test (third_party/wmav2) against Microsoft's own decode: tests/platform/wmav2_vectors.py
+        # <dir> makes the vectors with the DirectX SDK's xWMAEncode.exe; ./wmav2_test <file.xwma> <reference.wav>.
+        add_executable(wmav2_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/wmav2_test.cpp")
+        target_link_libraries(wmav2_test PRIVATE wmav2)
+        target_compile_options(wmav2_test PRIVATE -Wall -Wextra)
         # The software mixer's math (docs/PORTING.md, phase 4b): the voice send matrices and their application, against
         # a computed reference, no device. ./snd_mix_test [out.wav] in the build folder.
         add_executable(snd_mix_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/snd_mix_test.cpp"

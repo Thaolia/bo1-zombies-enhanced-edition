@@ -10,9 +10,10 @@
 // game thread mutates the voice table in the SD_* entry points; the callback reads it. One mutex guards the table,
 // held only briefly and never across an allocation or I/O: the callback allocates nothing (its scratch is
 // pre-allocated in SD_Init) and reads only RAM. A RAM voice plays its asset where the zone holds it, as XAudio2's
-// source buffer does: PCM16 is read in place, MS-ADPCM is decoded one 512-frame block at a time on the audio thread,
-// so a start costs no decode (a whole asset took up to 9 ms on a desktop CPU). A stream window is decoded on the game
-// thread.
+// source buffer does: PCM16 is read in place, MS-ADPCM is decoded one 512-frame block at a time and xWMA one 2048-frame
+// WMA frame at a time on the audio thread, so a start costs no decode (a whole asset took up to 9 ms on a desktop
+// CPU). xWMA (WMA v2) is what XAudio2 decodes itself and most short RAM sounds use (zombie vocals, footsteps,
+// impacts); third_party/wmav2 is FFmpeg's decoder, cut down to it. A stream window is decoded on the game thread.
 //
 // Scope (docs/PORTING.md, phase 4b). RAM voices (indices 10..73) and streamed voices (0..9: music, long ambience).
 // A streamed voice follows SD_UpdateStreamVoice of the XAudio2 driver: the engine's stream thread (snd_stream.cpp)
@@ -26,6 +27,8 @@
 
 #include "snd_adpcm.h"
 #include "snd_mix.h"
+
+#include <wmav2/wmav2.h>
 
 #include <sound/snd_bank.h>
 #include <sound/snd_db.h>
@@ -44,6 +47,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -55,7 +59,7 @@ void __cdecl iSND_ChannelError(int voiceIndex);
 namespace
 {
 constexpr int kDeviceRate = 48000;
-constexpr int kMaxBlockFrames = 512; // an MS-ADPCM block of the zones (262 bytes a channel)
+constexpr int kMaxBlockFrames = wmav2::kMaxFrameLen; // a WMA frame; an MS-ADPCM block of the zones is 512 frames
 constexpr int kDeviceChannels = 2; // the device is stereo; snd_speakerConfiguration defaults to "Stereo" (index 0),
                                    // so the engine fills each voice's pan with output_channel_count == 2 to match.
 
@@ -89,10 +93,14 @@ struct MixerVoice
     size_t dataSize = 0;
     bool adpcm = false;
     int blockAlign = 0;
-    int blockFrames = 0;                 // frames an MS-ADPCM block decodes to
+    int blockFrames = 0;                 // frames an MS-ADPCM block or a WMA frame decodes to
     int blockIndex[2] = {-1, -1};        // the blocks held in blockPcm, block n in slot n & 1
     int blockGot[2] = {};                // frames each held block decoded to (a short final block holds fewer)
     int16_t blockPcm[2][kMaxBlockFrames * 2];
+    wmav2::Stream *wma = nullptr;        // an xWMA voice's decoder (s_wmaStreams), null for the other formats
+    const wmav2::Setup *wmaSetup = nullptr;
+    int wmaPackets = 0;
+    int wmaNext = 0;                     // the WMA frame the decoder gives next: it only decodes forward
     StreamChunk chunks[2];       // streamed voices only
     int chunkHead = 0;           // the chunk being played
     int chunkCount = 0;          // chunks queued, the one being played included (XAudio2's BuffersQueued)
@@ -126,12 +134,70 @@ snd_dsp_master_state s_masterState[kDeviceChannels];
 snd_dsp_master_no_voice_state s_novoiceState[kDeviceChannels];
 std::vector<float> s_streamSpare[SND_MAX_STREAM_VOICES]; // game thread: the next chunk is decoded here, then swapped in
 std::vector<int16_t> s_streamPcm;                         // game thread: ADPCM decode output before the float step
+// xWMA: one decoder state a voice (about 80 KB each, so not inside MixerVoice) and the tables of each format met so
+// far, built on the game thread at the first start of that format and kept until exit (voices point at them).
+wmav2::Stream s_wmaStreams[SND_MAX_VOICES];
+wmav2::Scratch s_wmaScratch;              // audio thread
+float s_wmaOut[wmav2::kMaxChannels][wmav2::kMaxFrameLen]; // audio thread
+std::vector<std::unique_ptr<wmav2::Setup>> s_wmaSetups; // game thread
 
-// The interleaved PCM16 of one frame of a RAM voice's asset, or null past the data. An MS-ADPCM block decodes on its
-// first read; blocks n and n + 1 sit in different slots, so an interpolation across a block edge decodes each once.
+// The decoder tables of an xWMA format, built once. XAudio2's driver describes every xWMA asset the same way
+// (iSND_CreateVoice): 6000 bytes a second a channel, packets of 2230 bytes (mono) or 4096 (stereo).
+const wmav2::Setup *WmaSetup(int channels, int rate)
+{
+    for (const auto &setup : s_wmaSetups)
+        if (setup->channels == channels && setup->sampleRate == rate)
+            return setup.get();
+    std::unique_ptr<wmav2::Setup> setup(new wmav2::Setup);
+    if (!wmav2::InitSetup(*setup, channels, rate, 6000 * 8 * channels))
+        return nullptr;
+    s_wmaSetups.push_back(std::move(setup));
+    return s_wmaSetups.back().get();
+}
+
+// Decodes WMA frames up to `block` into the block slots (each decoded frame goes to slot n & 1, as for MS-ADPCM).
+// The decoder only goes forward: a frame before the ones it holds (a loop's wrap) restarts it from the first packet.
+void DecodeWmaFrames(MixerVoice &v, int block)
+{
+    if (block < v.wmaNext)
+    {
+        wmav2::Start(*v.wma, v.wmaSetup, v.data, v.wmaPackets, v.blockAlign);
+        v.wmaNext = 0;
+    }
+    float *const out[wmav2::kMaxChannels] = {s_wmaOut[0], s_wmaOut[1]};
+    while (v.wmaNext <= block)
+    {
+        const int slot = v.wmaNext & 1;
+        const bool got = wmav2::NextFrame(*v.wma, s_wmaScratch, out) == 1;
+        int16_t *pcm = v.blockPcm[slot];
+        if (got)
+            for (int f = 0; f < v.blockFrames; ++f)
+                for (int c = 0; c < v.inputChannels; ++c)
+                {
+                    const float x = std::nearbyint(out[c][f] * 32768.0f);
+                    *pcm++ = int16_t(x > 32767.0f ? 32767.0f : x < -32768.0f ? -32768.0f : x);
+                }
+        v.blockIndex[slot] = v.wmaNext;
+        v.blockGot[slot] = got ? v.blockFrames : 0;
+        ++v.wmaNext;
+        if (!got)
+        {
+            // Past the decoded end: the frames left read as silence, should an asset's frame_count run past what
+            // its packets decode to.
+            v.blockIndex[block & 1] = block;
+            v.blockGot[block & 1] = 0;
+            v.wmaNext = block + 1;
+            break;
+        }
+    }
+}
+
+// The interleaved PCM16 of one frame of a RAM voice's asset, or null past the data. An MS-ADPCM block or a WMA frame
+// decodes on its first read; blocks n and n + 1 sit in different slots, so an interpolation across a block edge
+// decodes each once.
 const int16_t *RamFrame(MixerVoice &v, int frame)
 {
-    if (!v.adpcm)
+    if (!v.adpcm && !v.wma)
     {
         const size_t index = size_t(frame) * v.inputChannels;
         if ((index + v.inputChannels) * sizeof(int16_t) > v.dataSize)
@@ -140,7 +206,9 @@ const int16_t *RamFrame(MixerVoice &v, int frame)
     }
     const int block = frame / v.blockFrames;
     const int slot = block & 1;
-    if (v.blockIndex[slot] != block)
+    if (v.wma && v.blockIndex[slot] != block)
+        DecodeWmaFrames(v, block);
+    else if (v.blockIndex[slot] != block)
     {
         const size_t base = size_t(block) * v.blockAlign;
         const size_t bytes = base < v.dataSize ? (v.dataSize - base < size_t(v.blockAlign) ? v.dataSize - base
@@ -522,6 +590,7 @@ void __cdecl SD_StopVoice(int voiceIndex)
         v.drained = false;
         v.data = nullptr;
         v.dataSize = 0;
+        v.wma = nullptr;
         v.frameCount = 0;
         v.stream = false;
         v.chunkHead = 0;
@@ -837,18 +906,22 @@ int __cdecl SND_StartAliasRam(SndStartAliasInfo *startAliasInfo, int voiceIndex)
     const bool isLooping = (startAliasInfo->alias->flags & 1) != 0;
     const snd_asset *snd = &startAliasInfo->alias->soundFile->u.loadSnd->sound;
 
-    if (snd->format != SND_ASSET_FORMAT_MSADPCM && snd->format != 0 /*PCM16*/)
-        return -1; // WMA has no RAM asset in the zombies zones; nothing to decode
+    if (snd->format != SND_ASSET_FORMAT_MSADPCM && snd->format != SND_ASSET_FORMAT_WMA && snd->format != 0 /*PCM16*/)
+        return -1; // iSND_CreateVoice refuses the other formats too ("invalid asset")
 
     const int channels = int(snd->channel_count);
     const int frames = int(snd->frame_count);
-    // The block align is 262 bytes a channel, as iSND_CreateVoice hard-codes it (snd_driver_xaudio2.cpp:410); the
-    // asset's block_size field is not used by the engine, so it is not trusted here.
-    const bool adpcm = snd->format == SND_ASSET_FORMAT_MSADPCM;
-    const int blockAlign = 262 * channels;
-    const int blockFrames = adpcm ? Bo1_MsAdpcmFramesPerBlock(channels, blockAlign) : 0;
-    if (channels < 1 || channels > 2 || (adpcm && (blockFrames < 1 || blockFrames > kMaxBlockFrames)))
+    if (channels < 1 || channels > 2)
         return -1; // the mixer plays mono and stereo assets only, as SD_UpdateVoice's send matrices
+    // The block aligns are iSND_CreateVoice's (snd_driver_xaudio2.cpp): 262 bytes a channel for MS-ADPCM, 2230 or 4096
+    // for xWMA; the asset's block_size field is not used by the engine, so it is not trusted here.
+    const bool adpcm = snd->format == SND_ASSET_FORMAT_MSADPCM;
+    const bool wma = snd->format == SND_ASSET_FORMAT_WMA;
+    const wmav2::Setup *wmaSetup = wma ? WmaSetup(channels, int(snd->frame_rate)) : nullptr;
+    const int blockAlign = wma ? (channels == 2 ? 4096 : 2230) : 262 * channels;
+    const int blockFrames = adpcm ? Bo1_MsAdpcmFramesPerBlock(channels, blockAlign) : wmaSetup ? wmaSetup->frameLen : 0;
+    if ((adpcm || wma) && (blockFrames < 1 || blockFrames > kMaxBlockFrames))
+        return -1;
 
     {
         std::lock_guard<std::mutex> lock(s_lock);
@@ -859,6 +932,12 @@ int __cdecl SND_StartAliasRam(SndStartAliasInfo *startAliasInfo, int voiceIndex)
         v.blockAlign = blockAlign;
         v.blockFrames = blockFrames;
         v.blockIndex[0] = v.blockIndex[1] = -1;
+        v.wma = wma ? &s_wmaStreams[voiceIndex] : nullptr;
+        v.wmaSetup = wmaSetup;
+        v.wmaPackets = wma ? int(snd->data_size / unsigned(blockAlign)) : 0;
+        v.wmaNext = 0;
+        if (wma)
+            wmav2::Start(*v.wma, wmaSetup, v.data, v.wmaPackets, blockAlign);
         v.frameCount = frames;
         v.inputChannels = channels;
         v.outputChannels = kDeviceChannels;
