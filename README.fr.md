@@ -423,5 +423,7 @@ dans la vue Lancement de ZmClient, « Modèles affichés par image » à 4096 (`
 
 Le NRO Switch est construit avec l'optimisation à l'édition de liens (LTO), et avec l'optimisation guidée par profil
 (PGO) quand `~/.cache/bo1zm-pgo/switch` contient un profil (`--switch-pgo DOSSIER` en désigne un autre,
-`--no-switch-pgo` construit sans) : `docs/PORTING.md`, « Switch PGO », explique comment en entraîner un sur la console.
+`--no-switch-pgo` construit sans) : `docs/PORTING.md`, « Switch PGO », explique comment en entraîner un sur la console
+(`--switch-pgo-train` met le NRO d'entraînement dans le paquet). Un profil ne convient qu'aux sources compilées depuis
+le dossier où il a été entraîné : `make_dist.sh` vérifie que le miroir de `--work` est ce dossier.
 Le VERSION.txt du paquet nomme le profil.

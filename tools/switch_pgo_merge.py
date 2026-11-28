@@ -14,11 +14,14 @@ the training ELF comes from another build and is refused: its functions would no
 The stream API writes every object's summary as zero (runs 0, sum_max 0), where libgcov's exit dump writes runs = 1
 and sum_max = the largest arc count of the program; -fprofile-use derives its hot and never-run thresholds from them.
 This then adds the number of sessions to runs and writes sum_max = the largest arc count over every file.
-Then configure the optimised build with -DBO1_SWITCH_PGO=use -DBO1_SWITCH_PGO_DIR=<that folder>.
+It also writes source_dir.txt there: GCC matches a profile by each source file's path, so only sources compiled
+from that same folder can use it. --install DIR copies the result where tools/make_dist.sh reads it
+(~/.cache/bo1zm-pgo/switch). Or configure an optimised build with -DBO1_SWITCH_PGO=use -DBO1_SWITCH_PGO_DIR=<folder>.
 """
 import argparse
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -44,13 +47,15 @@ def records(data):
         pos += 8 + length
 
 
-def profile_dir(build):
+def training_build(build):
+    """The training build's profile folder and the source folder it compiled."""
     cache = os.path.join(build, 'CMakeCache.txt')
     text = open(cache, encoding='utf-8', errors='replace').read()
     if not re.search(r'^BO1_SWITCH_PGO:STRING=generate$', text, re.M):
         sys.exit('%s is not a training build (BO1_SWITCH_PGO=generate)' % build)
     m = re.search(r'^BO1_SWITCH_PGO_DIR:PATH=(.*)$', text, re.M)
-    return m.group(1).strip()
+    src = re.search(r'^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$', text, re.M)
+    return m.group(1).strip(), src.group(1).strip()
 
 
 def main():
@@ -58,9 +63,11 @@ def main():
     ap.add_argument('build', help='the training build folder (BO1_SWITCH_PGO=generate)')
     ap.add_argument('streams', nargs='+', help='bo1_pgo_<N>.stream files from the SD card')
     ap.add_argument('--force', action='store_true', help='merge into .gcda files already there')
+    ap.add_argument('--install', metavar='DIR', help='then copy the profile there, replacing what it held '
+                    '(tools/make_dist.sh reads ~/.cache/bo1zm-pgo/switch)')
     args = ap.parse_args()
 
-    out = profile_dir(args.build)
+    out, source_dir = training_build(args.build)
     elf = os.path.join(args.build, 'Release', 'BO1Zombies.elf')
     if not os.path.exists(GCOV_TOOL):
         sys.exit('gcov-tool not found: ' + GCOV_TOOL)
@@ -115,6 +122,19 @@ def main():
     if patched != len(files):
         sys.exit('%d files had no summary record: check the format with %s-dump' %
                  (len(files) - patched, GCOV_TOOL[:-len('-tool')]))
+    # GCC matches a function's profile by its source file's path as the compiler was given it: only a build of the
+    # sources at this same path can use the profile (tools/make_dist.sh checks it).
+    with open(os.path.join(out, 'source_dir.txt'), 'w') as f:
+        f.write(source_dir + '\n')
+    print('trained on the sources in %s' % source_dir)
+    if args.install:
+        os.makedirs(args.install, exist_ok=True)
+        for f in os.listdir(args.install):
+            if f.endswith('.gcda') or f == 'source_dir.txt':
+                os.remove(os.path.join(args.install, f))
+        for path in files + [os.path.join(out, 'source_dir.txt')]:
+            shutil.copy2(path, args.install)
+        print('installed in %s' % args.install)
 
 
 if __name__ == '__main__':

@@ -40,6 +40,9 @@
 #                    NRO's streams (docs/PORTING.md, "Switch PGO"), trained on the same sources. Without one the NRO
 #                    is built with LTO only           default: ~/.cache/bo1zm-pgo/switch when it holds .gcda files
 #   --no-switch-pgo  the Switch NRO without a profile, even when the default folder has one
+#   --switch-pgo-train  the Switch package gets the PGO training NRO instead (built in --work's switch-pgo-train/,
+#                    from the same mirror as the optimised one: a profile only fits sources compiled from the path it
+#                    was trained on). Then tools/switch_pgo_merge.py <work>/switch-pgo-train <streams> --install DIR
 #   --openbsd-cross DIR  the OpenBSD cross toolchain's prefix (github.com/Thaolia/cross-compiler-openbsd: its
 #                    install.sh, with the 8.0 and current sysroots and their sdl2 package in DIR/sysroot/<flavor>)
 #                                                                    default: $OPENBSD_CROSS, else /opt/openbsd-cross
@@ -70,6 +73,7 @@ BO2=""
 DUALWIELD=""
 SWITCH_PGO="${XDG_CACHE_HOME:-$HOME/.cache}/bo1zm-pgo/switch"
 SWITCH_PGO_SET=0
+SWITCH_PGO_TRAIN=0
 JOBS="$(nproc)"
 OPENBSD_CROSS="${OPENBSD_CROSS:-/opt/openbsd-cross}"
 # The release and -current: -current breaks the ABI between releases, so each gets its own program.
@@ -99,6 +103,7 @@ while [ $# -gt 0 ]; do
     --dualwield) DUALWIELD="$2"; shift ;;
     --switch-pgo) SWITCH_PGO="$2"; SWITCH_PGO_SET=1; shift ;;
     --no-switch-pgo) SWITCH_PGO="" ;;
+    --switch-pgo-train) SWITCH_PGO_TRAIN=1 ;;
     --openbsd-cross) OPENBSD_CROSS="$2"; shift ;;
     --jobs) JOBS="$2"; shift ;;
     -h | --help) usage ;;
@@ -146,6 +151,22 @@ fi
 
 OUT="$(abspath "$OUT")"
 WORK="$(abspath "$WORK")"
+SWDIR="$WORK/switch"
+if [ "$SWITCH_PGO_TRAIN" = 1 ]; then
+    SWDIR="$WORK/switch-pgo-train"
+    SWITCH_PGO=""
+fi
+# GCC checks each function's profile against its source file's path as the compiler was given it: a profile trained
+# on sources elsewhere than this mirror matches nothing (every function "source locations have changed"), and the NRO
+# would silently have none. switch_pgo_merge.py writes the training path beside the profile.
+if [ -n "$SWITCH_PGO" ]; then
+    if [ ! -f "$SWITCH_PGO/source_dir.txt" ]; then
+        die "--switch-pgo: $SWITCH_PGO has no source_dir.txt (tools/switch_pgo_merge.py writes it): its training sources are unknown"
+    fi
+    pgo_source="$(cat "$SWITCH_PGO/source_dir.txt")"
+    [ "$pgo_source" = "$WORK/src" ] ||
+        die "--switch-pgo: the profile in $SWITCH_PGO was trained on sources at $pgo_source, this build compiles $WORK/src: GCC would match none of it. Build with --work $(dirname "$pgo_source"), or train again with --switch-pgo-train"
+fi
 LOGS="$OUT/logs"
 mkdir -p "$LOGS"
 VERSION="$(git -C "$ROOT" describe --always --dirty 2>/dev/null || echo unknown)"
@@ -299,28 +320,37 @@ build_openbsd() {
 
 build_switch() {
     [ -f "$DEVKITPRO/cmake/Switch.cmake" ] || die "devkitPro not found in $DEVKITPRO (set DEVKITPRO)"
-    step "switch: building in $WORK/switch"
+    step "switch: building in $SWDIR"
     mirror_sources
-    if [ ! -f "$WORK/switch/build.ninja" ]; then
+    if [ ! -f "$SWDIR/build.ninja" ]; then
         # shellcheck disable=SC2046
-        run_logged switch-configure cmake -S "$WORK/src" -B "$WORK/switch" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        run_logged switch-configure cmake -S "$WORK/src" -B "$SWDIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DDXSDK_DIR="$DXSDK" $(launcher_flags)
     fi
     # The profile is a cache option, given at every build so that switching it on or off takes. Ninja does not track
     # the .gcda files: a different profile than the last build's recompiles everything.
     local pgo_mode="" pgo_id="none"
-    if [ -n "$SWITCH_PGO" ]; then
+    if [ "$SWITCH_PGO_TRAIN" = 1 ]; then
+        pgo_mode=generate
+        pgo_id="training"
+    elif [ -n "$SWITCH_PGO" ]; then
         pgo_mode=use
         pgo_id="$(cd "$SWITCH_PGO" && find . -name '*.gcda' -print0 | sort -z | xargs -0 md5sum | md5sum | cut -d' ' -f1)"
     fi
-    run_logged switch-pgo-configure cmake "$WORK/switch" -DBO1_SWITCH_PGO="$pgo_mode" ${SWITCH_PGO:+-DBO1_SWITCH_PGO_DIR="$SWITCH_PGO"}
-    if [ "$(cat "$WORK/switch/pgo.profile" 2>/dev/null)" != "$pgo_id" ]; then
-        echo "switch: PGO profile $pgo_id (was $(cat "$WORK/switch/pgo.profile" 2>/dev/null || echo unknown)): full rebuild"
-        ninja -C "$WORK/switch" -t clean > /dev/null
+    if [ "$pgo_mode" = generate ]; then
+        # GCC instruments before its inliner: the training build needs no LTO. Its .gcda names point into its own pgo/.
+        run_logged switch-pgo-configure cmake "$SWDIR" -DBO1_SWITCH_PGO=generate -DBO1_SWITCH_LTO=OFF \
+            -DBO1_SWITCH_PGO_DIR="$SWDIR/pgo"
+    else
+        run_logged switch-pgo-configure cmake "$SWDIR" -DBO1_SWITCH_PGO="$pgo_mode" ${SWITCH_PGO:+-DBO1_SWITCH_PGO_DIR="$SWITCH_PGO"}
     fi
-    run_logged switch-build ninja -C "$WORK/switch" -j "$JOBS" BO1Zombies
-    echo "$pgo_id" > "$WORK/switch/pgo.profile"
-    echo "built $WORK/switch/Release/BO1Zombies.nro ($(cat "$WORK/switch/romfs/build.txt"))"
+    if [ "$(cat "$SWDIR/pgo.profile" 2>/dev/null)" != "$pgo_id" ]; then
+        echo "switch: PGO profile $pgo_id (was $(cat "$SWDIR/pgo.profile" 2>/dev/null || echo unknown)): full rebuild"
+        ninja -C "$SWDIR" -t clean > /dev/null
+    fi
+    run_logged switch-build ninja -C "$SWDIR" -j "$JOBS" BO1Zombies
+    echo "$pgo_id" > "$SWDIR/pgo.profile"
+    echo "built $SWDIR/Release/BO1Zombies.nro ($(cat "$SWDIR/romfs/build.txt"))"
 }
 
 # shaders.dksh is uam's compilation of shaders.pack; the md5s of the pack, the tool and uam that made it are kept
@@ -466,7 +496,7 @@ if wants openbsd; then
 fi
 if wants switch; then
     [ "$BUILD" = 1 ] && build_switch
-    need "$WORK/switch/Release/BO1Zombies.nro" "the Switch program"
+    need "$SWDIR/Release/BO1Zombies.nro" "the Switch program"
     # shaders.dksh is compiled from the game's shaders: none without the game data, whose package carries the tools
     # that compile it on the player's PC instead
     if [ "$GAME_DATA" = 1 ]; then
@@ -1043,7 +1073,7 @@ package_switch() {
     sd="$d/switch/bo1zm"
     step "switch: $d"
     mkdir -p "$sd"
-    cp "$WORK/switch/Release/BO1Zombies.nro" "$sd/"
+    cp "$SWDIR/Release/BO1Zombies.nro" "$sd/"
     # The start menu stacks mods/zinfo (Tab counter) and mods/admin (start points and perks): the engine reads mods
     # under its base folder, sdmc:/switch/bo1zm/mods (FS_Startup)
     rsync -a --delete --exclude "$UPAP_SCRIPT" "$ROOT/mods/" "$sd/mods/"
@@ -1124,7 +1154,7 @@ JOURNAL DU JEU
 
 Une fois complété, ce dossier contient vos propres fichiers de jeu : gardez-le pour vos appareils, ne le publiez pas.
 EOF
-        write_version "$d" switch "nro build: $(cat "$WORK/switch/romfs/build.txt"), PGO profile: $(cat "$WORK/switch/pgo.profile" 2>/dev/null || echo none)"
+        write_version "$d" switch "nro build: $(cat "$SWDIR/romfs/build.txt"), PGO profile: $(cat "$SWDIR/pgo.profile" 2>/dev/null || echo none)"
         return
     fi
     game_data "$sd"
@@ -1216,7 +1246,7 @@ JOURNAL
 
 Ce dossier contient vos propres fichiers de jeu : gardez-le pour vos appareils, ne le publiez pas.
 EOF
-    write_version "$d" switch "nro build: $(cat "$WORK/switch/romfs/build.txt"), PGO profile: $(cat "$WORK/switch/pgo.profile" 2>/dev/null || echo none)"
+    write_version "$d" switch "nro build: $(cat "$SWDIR/romfs/build.txt"), PGO profile: $(cat "$SWDIR/pgo.profile" 2>/dev/null || echo none)"
 }
 
 package_openbsd() {
