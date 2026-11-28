@@ -328,6 +328,10 @@ Switch included. Every package with game data also gets `mods/unlimitedpap`'s Pa
 `mods/unlimitedpap/README.md`). Nuketown has over 2 000 props: ZmClient's Lancement view, "Modèles affichés par image" at 4096
 (`r_mod_sceneModels`), draws them all; 1024 (retail) drops the farthest.
 
+The Switch NRO is built with link-time optimisation, and with profile-guided optimisation when
+`~/.cache/bo1zm-pgo/switch` holds a profile (`--switch-pgo DIR` names another, `--no-switch-pgo` builds without):
+`docs/PORTING.md`, "Switch PGO", trains one on the console. The package's VERSION.txt names the profile.
+
 ##### Release on GitHub
 
 `.github/workflows/release.yml` builds the programs of the four platforms on GitHub's machines and publishes a release, "BO1 Zombies

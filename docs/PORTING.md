@@ -2598,6 +2598,12 @@ in the training and the optimised builds (the `.gcda` names are the objects' pat
    since the training keeps no profile). `switch_pgo.cpp` itself always warns there: its code differs without
    `BO1_SWITCH_PGO_GENERATE`.
 
+4. **Packages**: `tools/make_dist.sh` builds the Switch NRO with the profile in `~/.cache/bo1zm-pgo/switch` when it holds
+   `.gcda` files (`--switch-pgo DIR` names another, `--no-switch-pgo` builds without). It passes the option at every
+   build, rebuilds everything when the profile changed (ninja does not track `.gcda` files) and writes the profile's
+   md5 in the package's VERSION.txt. The profile there (2026-11-29) is the user's v2 training run, on the sources of
+   8ebb6f2.
+
 No value profiles (`-fno-profile-values`): devkitA64's libgcov reads `tpidr_el0` for them, which `-mtp=soft` leaves at
 0 (blur-nx's training NRO crashed in 8 s). Retrain after any change to the hot code (the renderer's draw path, the
 mixer): blur-nx measured 13 % lost with a stale profile.

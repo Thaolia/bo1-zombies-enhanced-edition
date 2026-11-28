@@ -420,3 +420,8 @@ par `tools/unlimitedpap/make_perks.py` (le script d'origine avec les 13 lignes c
 `mods/unlimitedpap/README.md`). Nuketown a plus de 2 000 props :
 dans la vue Lancement de ZmClient, « Modèles affichés par image » à 4096 (`r_mod_sceneModels`) les dessine tous,
 1024 (le jeu d'origine) laisse tomber les plus lointains.
+
+Le NRO Switch est construit avec l'optimisation à l'édition de liens (LTO), et avec l'optimisation guidée par profil
+(PGO) quand `~/.cache/bo1zm-pgo/switch` contient un profil (`--switch-pgo DOSSIER` en désigne un autre,
+`--no-switch-pgo` construit sans) : `docs/PORTING.md`, « Switch PGO », explique comment en entraîner un sur la console.
+Le VERSION.txt du paquet nomme le profil.

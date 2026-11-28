@@ -36,6 +36,10 @@
 #                    DIR/images/ (empty for the --retail build). It goes into every
 #                    package's mods/dualwield, where ZmClient and the Switch menu offer it ("Armes doublées"); game
 #                    data, so not with --no-game-data
+#   --switch-pgo DIR the Switch NRO's PGO profile: the .gcda files tools/switch_pgo_merge.py made from a training
+#                    NRO's streams (docs/PORTING.md, "Switch PGO"), trained on the same sources. Without one the NRO
+#                    is built with LTO only           default: ~/.cache/bo1zm-pgo/switch when it holds .gcda files
+#   --no-switch-pgo  the Switch NRO without a profile, even when the default folder has one
 #   --openbsd-cross DIR  the OpenBSD cross toolchain's prefix (github.com/Thaolia/cross-compiler-openbsd: its
 #                    install.sh, with the 8.0 and current sysroots and their sdl2 package in DIR/sysroot/<flavor>)
 #                                                                    default: $OPENBSD_CROSS, else /opt/openbsd-cross
@@ -64,6 +68,8 @@ BUILD=1
 GAME_DATA=1
 BO2=""
 DUALWIELD=""
+SWITCH_PGO="${XDG_CACHE_HOME:-$HOME/.cache}/bo1zm-pgo/switch"
+SWITCH_PGO_SET=0
 JOBS="$(nproc)"
 OPENBSD_CROSS="${OPENBSD_CROSS:-/opt/openbsd-cross}"
 # The release and -current: -current breaks the ABI between releases, so each gets its own program.
@@ -91,6 +97,8 @@ while [ $# -gt 0 ]; do
     --no-game-data) GAME_DATA=0 ;;
     --bo2) BO2="$2"; shift ;;
     --dualwield) DUALWIELD="$2"; shift ;;
+    --switch-pgo) SWITCH_PGO="$2"; SWITCH_PGO_SET=1; shift ;;
+    --no-switch-pgo) SWITCH_PGO="" ;;
     --openbsd-cross) OPENBSD_CROSS="$2"; shift ;;
     --jobs) JOBS="$2"; shift ;;
     -h | --help) usage ;;
@@ -123,6 +131,17 @@ if [ -n "$DUALWIELD" ]; then
         die "--dualwield: no mod.ff with images/ in $DUALWIELD (mods/dualwield/README.md)"
     head -c 8 "$DUALWIELD/mod.ff" | grep -q IWffs100 ||
         die "--dualwield: $DUALWIELD/mod.ff is not ffconv's 64-bit zone (IWffs100)"
+fi
+
+# The Switch PGO profile: a folder given with --switch-pgo must hold one; the default folder is used when it does.
+if [ -n "$SWITCH_PGO" ]; then
+    if [ -d "$SWITCH_PGO" ] && ls "$SWITCH_PGO"/*.gcda > /dev/null 2>&1; then
+        SWITCH_PGO="$(cd "$SWITCH_PGO" && pwd)"
+    elif [ "$SWITCH_PGO_SET" = 1 ]; then
+        die "--switch-pgo: no .gcda file in $SWITCH_PGO (tools/switch_pgo_merge.py)"
+    else
+        SWITCH_PGO=""
+    fi
 fi
 
 OUT="$(abspath "$OUT")"
@@ -287,7 +306,20 @@ build_switch() {
         run_logged switch-configure cmake -S "$WORK/src" -B "$WORK/switch" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DDXSDK_DIR="$DXSDK" $(launcher_flags)
     fi
+    # The profile is a cache option, given at every build so that switching it on or off takes. Ninja does not track
+    # the .gcda files: a different profile than the last build's recompiles everything.
+    local pgo_mode="" pgo_id="none"
+    if [ -n "$SWITCH_PGO" ]; then
+        pgo_mode=use
+        pgo_id="$(cd "$SWITCH_PGO" && find . -name '*.gcda' -print0 | sort -z | xargs -0 md5sum | md5sum | cut -d' ' -f1)"
+    fi
+    run_logged switch-pgo-configure cmake "$WORK/switch" -DBO1_SWITCH_PGO="$pgo_mode" ${SWITCH_PGO:+-DBO1_SWITCH_PGO_DIR="$SWITCH_PGO"}
+    if [ "$(cat "$WORK/switch/pgo.profile" 2>/dev/null)" != "$pgo_id" ]; then
+        echo "switch: PGO profile $pgo_id (was $(cat "$WORK/switch/pgo.profile" 2>/dev/null || echo unknown)): full rebuild"
+        ninja -C "$WORK/switch" -t clean > /dev/null
+    fi
     run_logged switch-build ninja -C "$WORK/switch" -j "$JOBS" BO1Zombies
+    echo "$pgo_id" > "$WORK/switch/pgo.profile"
     echo "built $WORK/switch/Release/BO1Zombies.nro ($(cat "$WORK/switch/romfs/build.txt"))"
 }
 
@@ -1092,7 +1124,7 @@ JOURNAL DU JEU
 
 Une fois complété, ce dossier contient vos propres fichiers de jeu : gardez-le pour vos appareils, ne le publiez pas.
 EOF
-        write_version "$d" switch "nro build: $(cat "$WORK/switch/romfs/build.txt")"
+        write_version "$d" switch "nro build: $(cat "$WORK/switch/romfs/build.txt"), PGO profile: $(cat "$WORK/switch/pgo.profile" 2>/dev/null || echo none)"
         return
     fi
     game_data "$sd"
@@ -1184,7 +1216,7 @@ JOURNAL
 
 Ce dossier contient vos propres fichiers de jeu : gardez-le pour vos appareils, ne le publiez pas.
 EOF
-    write_version "$d" switch "nro build: $(cat "$WORK/switch/romfs/build.txt")"
+    write_version "$d" switch "nro build: $(cat "$WORK/switch/romfs/build.txt"), PGO profile: $(cat "$WORK/switch/pgo.profile" 2>/dev/null || echo none)"
 }
 
 package_openbsd() {
