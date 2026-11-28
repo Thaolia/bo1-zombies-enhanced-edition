@@ -13,6 +13,7 @@
 #include "launcher_config.h"
 #include "switch_launcher.h"
 #include "switch_net.h"
+#include "switch_pgo.h"
 
 #include <platform/launch_cfg.h>
 #include <platform/netlog.h>
@@ -20,6 +21,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +33,7 @@
 #include <string>
 
 extern "C" void Switch_BootLogWrite(const char *text);
+extern "C" void Switch_BootLogFlush(void);
 
 namespace
 {
@@ -239,29 +245,204 @@ void ShowAppletModeMessage()
 
 // The one writer of the SD boot log, for switch_main, the engine (Switch_DebugLog) and the deko3d backend. Horizon's
 // FS lets a single handle write a file: while the engine held its own "ab" handle, every other fopen of boot.log
-// failed, so the backend's lines never reached the SD. Opened on first use and flushed per write; the mutex serialises
-// the engine's and the backend's threads. fflush only hands the bytes to the FS service, which commits them on
-// fsFileFlush or close: a console run that ended in a crash kept its log only up to a minute before it (no line of the
-// lag or the crash). Committing costs an SD write, so it happens at most once a second.
+// failed, so the backend's lines never reached the SD. fflush only hands the bytes to the FS service, which commits
+// them on fsFileFlush or close: a console run that ended in a crash kept its log only up to a minute before it (no
+// line of the lag or the crash), so the file is committed at most a second after its last write.
+// Each fflush is an FS IPC and each commit an SD write, which the logging thread (Backend, Main) used to wait for:
+// callers copy their line into a ring and a thread of its own writes it (bo2-360-nx measured +1 % and a worst frame
+// five times shorter for the same change). A line that does not fit is written by its caller after the ring, so no
+// line is lost and the order holds. Lock order: s_ringLock, then s_fileLock.
+namespace
+{
+constexpr size_t kLogRingSize = 256 * 1024;
+char s_logRing[kLogRingSize];
+u64 s_logHead, s_logTail; // bytes ever queued / taken by the writer; the ring holds [tail, head)
+std::mutex s_ringLock, s_fileLock;
+std::condition_variable s_logWake;
+bool s_logThreadRunning, s_logStop;
+Thread s_logThread;
+FILE *s_logFile;
+bool s_logOpened;
+u64 s_logLastCommit;
+bool s_logUncommitted;
+std::atomic<u64> s_logWorstCallTicks{0}, s_logWorstSyncTicks{0};
+
+void AtomicMax(std::atomic<u64> &worst, u64 value)
+{
+    u64 seen = worst.load(std::memory_order_relaxed);
+    while (value > seen && !worst.compare_exchange_weak(seen, value, std::memory_order_relaxed))
+    {
+    }
+}
+
+// Under s_fileLock.
+void LogFileWrite(const char *data, size_t size)
+{
+    if (!s_logOpened)
+    {
+        s_logOpened = true;
+        s_logFile = std::fopen(kBootLogPath, "ab");
+    }
+    if (!s_logFile || !size)
+        return;
+    std::fwrite(data, 1, size, s_logFile);
+    std::fflush(s_logFile);
+    s_logUncommitted = true;
+}
+
+// Under s_fileLock.
+void LogFileCommit()
+{
+    if (!s_logFile || !s_logUncommitted)
+        return;
+    const u64 start = armGetSystemTick();
+    fsync(fileno(s_logFile));
+    s_logLastCommit = armGetSystemTick();
+    s_logUncommitted = false;
+    AtomicMax(s_logWorstSyncTicks, s_logLastCommit - start);
+}
+
+// Under s_ringLock and s_fileLock: the ring's bytes to the file, oldest first.
+void LogDrainRingLocked()
+{
+    while (s_logTail != s_logHead)
+    {
+        const size_t at = size_t(s_logTail % kLogRingSize);
+        const size_t run = std::min(size_t(s_logHead - s_logTail), kLogRingSize - at);
+        LogFileWrite(s_logRing + at, run);
+        s_logTail += run;
+    }
+}
+
+void LogThreadMain(void *)
+{
+    static char chunk[64 * 1024];
+    const u64 second = armGetSystemTickFreq();
+    std::unique_lock<std::mutex> ring(s_ringLock);
+    for (;;)
+    {
+        if (s_logTail == s_logHead)
+        {
+            if (s_logStop)
+                break;
+            bool commitDue;
+            {
+                const std::lock_guard<std::mutex> file(s_fileLock);
+                commitDue = s_logUncommitted;
+            }
+            if (commitDue)
+                s_logWake.wait_for(ring, std::chrono::milliseconds(1000));
+            else
+                s_logWake.wait(ring);
+        }
+        size_t taken = 0;
+        while (s_logTail != s_logHead && taken < sizeof(chunk))
+        {
+            const size_t at = size_t(s_logTail % kLogRingSize);
+            const size_t run = std::min({size_t(s_logHead - s_logTail), kLogRingSize - at, sizeof(chunk) - taken});
+            std::memcpy(chunk + taken, s_logRing + at, run);
+            s_logTail += run;
+            taken += run;
+        }
+        // The file lock is taken before the ring is let go, so a caller that writes past a full ring waits for this
+        // chunk to reach the file first.
+        std::unique_lock<std::mutex> file(s_fileLock);
+        ring.unlock();
+        LogFileWrite(chunk, taken);
+        if (s_logUncommitted && armGetSystemTick() - s_logLastCommit >= second)
+            LogFileCommit();
+        file.unlock();
+        ring.lock();
+    }
+}
+} // namespace
+
 extern "C" void Switch_BootLogWrite(const char *text)
 {
     NetLog_Print(text); // phase 8: the whole boot log to the server it joins (src/platform/netlog.cpp)
-    static std::mutex lock;
-    const std::lock_guard<std::mutex> guard(lock);
-    static FILE *const f = std::fopen(kBootLogPath, "ab");
-    static u64 lastCommit;
-    if (f)
+    const u64 start = armGetSystemTick();
+    const size_t size = std::strlen(text);
     {
-        std::fputs(text, f);
-        std::fflush(f);
-        const u64 now = armGetSystemTick();
-        if (now - lastCommit >= armGetSystemTickFreq())
+        std::unique_lock<std::mutex> ring(s_ringLock);
+        if (s_logThreadRunning && size <= kLogRingSize - size_t(s_logHead - s_logTail))
         {
-            fsync(fileno(f));
-            lastCommit = now;
+            for (size_t done = 0; done < size;)
+            {
+                const size_t at = size_t(s_logHead % kLogRingSize);
+                const size_t run = std::min(size - done, kLogRingSize - at);
+                std::memcpy(s_logRing + at, text + done, run);
+                s_logHead += run;
+                done += run;
+            }
+            ring.unlock();
+            s_logWake.notify_one();
+        }
+        else
+        {
+            const std::lock_guard<std::mutex> file(s_fileLock);
+            LogDrainRingLocked();
+            LogFileWrite(text, size);
+            if (!s_logThreadRunning || armGetSystemTick() - s_logLastCommit >= armGetSystemTickFreq())
+                LogFileCommit();
         }
     }
+    AtomicMax(s_logWorstCallTicks, armGetSystemTick() - start);
 }
+
+// Everything queued, on the SD and committed, from the calling thread: before an abort's break, and at exit.
+extern "C" void Switch_BootLogFlush(void)
+{
+    const std::lock_guard<std::mutex> ring(s_ringLock);
+    const std::lock_guard<std::mutex> file(s_fileLock);
+    LogDrainRingLocked();
+    LogFileCommit();
+}
+
+// The worst time a caller spent in Switch_BootLogWrite and the worst commit since the last call, in microseconds.
+extern "C" void Switch_BootLogTakeStats(unsigned *worstCallUs, unsigned *worstSyncUs)
+{
+    *worstCallUs = unsigned(armTicksToNs(s_logWorstCallTicks.exchange(0)) / 1000);
+    *worstSyncUs = unsigned(armTicksToNs(s_logWorstSyncTicks.exchange(0)) / 1000);
+}
+
+namespace
+{
+// Core 1: of the three the application gets, the one the console's perf lines show least loaded (Main runs on 0,
+// Backend mostly on 2). Until it runs, and after it stops, callers write their lines themselves.
+void StartLogThread()
+{
+    const Result rc = threadCreate(&s_logThread, LogThreadMain, nullptr, nullptr, 0x8000, 0x2C, 1);
+    if (R_SUCCEEDED(rc) && R_SUCCEEDED(threadStart(&s_logThread)))
+    {
+        const std::lock_guard<std::mutex> ring(s_ringLock);
+        s_logThreadRunning = true;
+        return;
+    }
+    if (R_SUCCEEDED(rc))
+        threadClose(&s_logThread);
+    char line[96];
+    std::snprintf(line, sizeof(line), "log thread not started (0x%x): callers write the log\n", rc);
+    Switch_BootLogWrite(line);
+}
+
+void StopLogThread()
+{
+    {
+        const std::lock_guard<std::mutex> ring(s_ringLock);
+        if (!s_logThreadRunning)
+            return;
+        s_logStop = true;
+    }
+    s_logWake.notify_one();
+    threadWaitForExit(&s_logThread);
+    threadClose(&s_logThread);
+    {
+        const std::lock_guard<std::mutex> ring(s_ringLock);
+        s_logThreadRunning = false;
+    }
+    Switch_BootLogFlush();
+}
+} // namespace
 
 extern "C" char _start[]; // libnx's crt0 entry, the module's first byte: ELF address 0
 
@@ -286,6 +467,7 @@ extern "C" NX_NORETURN void diagAbortWithResult(Result res)
     }
     std::snprintf(line + n, sizeof(line) - n, "\n");
     Switch_BootLogWrite(line);
+    Switch_BootLogFlush(); // the lines just before the abort explain it: on the SD before the break
     svcOutputDebugString(line, std::strlen(line)); // an emulator dies on the break and loses its unflushed SD writes
     svcBreak(BreakReason_Panic, reinterpret_cast<uintptr_t>(&res), sizeof(res));
     __builtin_unreachable();
@@ -309,9 +491,13 @@ static void StopEngineThreadsAtExit()
     if (left)
     {
         BootLog("exit: %d engine thread(s) still running after 1 s, ending the process", left);
+        Switch_PgoStop();
+        Switch_BootLogFlush();
         svcExitProcess();
     }
+    Switch_PgoStop(); // the training build's last dump, once nothing runs the game code any more
     BootLog("exit: engine threads stopped. Shutdown complete");
+    StopLogThread(); // after its last line: it flushes and commits them all
 }
 
 extern "C" int Switch_BatteryPercent()
@@ -347,7 +533,9 @@ int main(int, char **)
     // first BootLog opens the shared writer.
     if (FILE *fresh = std::fopen(kBootLogPath, "wb"))
         std::fclose(fresh);
+    StartLogThread();
     BootLog("=== BO1 Zombies (Switch) boot ===");
+    Switch_PgoStart();
 
     // The desktop builds run with the working directory set to the install folder, and the engine depends on it: it
     // opens a few files before the filesystem is up (localization.txt in Win_InitLocalization, read with a path

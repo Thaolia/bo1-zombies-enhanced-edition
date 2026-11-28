@@ -152,7 +152,12 @@ void __cdecl R_SkinXSurfaceWeight0(
     }
 }
 
+#if defined(__aarch64__)
+// The C form stays as the reference that MatrixTransformVertexAndBasis's NEON form (below) is checked against.
+static void MatrixTransformVertexAndBasisC(
+#else
 void __cdecl MatrixTransformVertexAndBasis(
+#endif
                 const float *offset,
                 float binormalSign,
                 PackedUnitVec normal,
@@ -230,6 +235,110 @@ void __cdecl MatrixTransformVertexAndBasis(
     v6.array[3] = 63;
     vert->tangent = v6;
 }
+
+#if defined(__aarch64__)
+// The console skins every vertex of every animated model here, on the job threads: on its PGO profile (2026-11-28)
+// this was the most called function of the renderer (372 million calls in three sessions). The same arithmetic as the
+// C form, three components at a time:
+//   - the positions and directions: ((x * axis0 + y * axis1) + z * axis2) (+ origin), the C form's order;
+//   - the unpack: (byte - 127) * ((w + 192) / 32385), Vec3UnpackUnitVec's;
+//   - the pack: (int)(r * 127 + 127.5), rounded in float. The C form multiplies and adds in double, then rounds to
+//     float: a float times 127 is exact in double and a float below 2^24 plus 127.5 too, so both round the same.
+// GCC may fuse a multiply and an add in either form (-ffp-contract=fast), so the two can differ in the last bit of a
+// position, or by one in a packed byte. The first vertices are skinned both ways and the largest difference is logged
+// once (SkinCheck), as a rewrite of game code must show it matches.
+#include <arm_neon.h>
+#include <atomic>
+#include <cstring>
+
+void Com_Printf(int channel, const char *fmt, ...);
+
+namespace
+{
+inline float32x4_t SkinUnpack(PackedUnitVec v)
+{
+    const float scale = (float(v.array[3]) - -192.0f) / 32385.0f;
+    const float32x4_t bytes = {float(v.array[0]), float(v.array[1]), float(v.array[2]), 0.0f};
+    return vmulq_n_f32(vsubq_f32(bytes, vdupq_n_f32(127.0f)), scale);
+}
+
+inline float32x4_t SkinRotate(float32x4_t v, const DObjSkelMat *mat)
+{
+    float32x4_t r = vmulq_n_f32(vld1q_f32(mat->axis[0]), vgetq_lane_f32(v, 0));
+    r = vaddq_f32(r, vmulq_n_f32(vld1q_f32(mat->axis[1]), vgetq_lane_f32(v, 1)));
+    return vaddq_f32(r, vmulq_n_f32(vld1q_f32(mat->axis[2]), vgetq_lane_f32(v, 2)));
+}
+
+inline PackedUnitVec SkinPack(float32x4_t r)
+{
+    const int32x4_t i = vcvtq_s32_f32(vaddq_f32(vmulq_n_f32(r, 127.0f), vdupq_n_f32(127.5f)));
+    PackedUnitVec out;
+    out.array[0] = (unsigned __int8)vgetq_lane_s32(i, 0);
+    out.array[1] = (unsigned __int8)vgetq_lane_s32(i, 1);
+    out.array[2] = (unsigned __int8)vgetq_lane_s32(i, 2);
+    out.array[3] = 63;
+    return out;
+}
+
+const int kSkinCheckVertices = 200000;
+std::atomic<int> s_skinChecked{0};
+std::atomic<int> s_skinBytesOff{0};
+std::atomic<unsigned> s_skinWorstUlpBits{0}; // the largest position difference, as the float's bits (non-negative)
+
+void SkinCheck(const float *offset, float binormalSign, PackedUnitVec normal, PackedUnitVec tangent,
+               const DObjSkelMat *mat, const GfxPackedVertex *neon)
+{
+    GfxPackedVertex ref;
+    MatrixTransformVertexAndBasisC(offset, binormalSign, normal, tangent, mat, &ref);
+    float worst = 0.0f;
+    for (int k = 0; k < 3; ++k)
+    {
+        const float d = neon->xyz[k] > ref.xyz[k] ? neon->xyz[k] - ref.xyz[k] : ref.xyz[k] - neon->xyz[k];
+        worst = d > worst ? d : worst;
+    }
+    int off = 0;
+    for (int k = 0; k < 4; ++k)
+        off += (neon->normal.array[k] != ref.normal.array[k]) + (neon->tangent.array[k] != ref.tangent.array[k]);
+    if (off)
+        s_skinBytesOff.fetch_add(off);
+    unsigned bits;
+    memcpy(&bits, &worst, sizeof(bits));
+    unsigned seen = s_skinWorstUlpBits.load();
+    while (bits > seen && !s_skinWorstUlpBits.compare_exchange_weak(seen, bits))
+    {
+    }
+    if (s_skinChecked.fetch_add(1) + 1 == kSkinCheckVertices)
+    {
+        unsigned worstBits = s_skinWorstUlpBits.load();
+        float worstDiff;
+        memcpy(&worstDiff, &worstBits, sizeof(worstDiff));
+        Com_Printf(0, "skin: NEON form checked on %d vertices against the C form: largest position difference %g, "
+                       "%d packed normal/tangent bytes differ\n",
+                   kSkinCheckVertices, worstDiff, s_skinBytesOff.load());
+    }
+}
+} // namespace
+
+void __cdecl MatrixTransformVertexAndBasis(
+                const float *offset,
+                float binormalSign,
+                PackedUnitVec normal,
+                PackedUnitVec tangent,
+                const DObjSkelMat *mat,
+                GfxPackedVertex *vert)
+{
+    const float32x4_t p = {offset[0], offset[1], offset[2], 0.0f};
+    const float32x4_t xyz = vaddq_f32(SkinRotate(p, mat), vld1q_f32(mat->origin));
+    vert->xyz[0] = vgetq_lane_f32(xyz, 0);
+    vert->xyz[1] = vgetq_lane_f32(xyz, 1);
+    vert->xyz[2] = vgetq_lane_f32(xyz, 2);
+    vert->binormalSign = binormalSign;
+    vert->normal = SkinPack(SkinRotate(SkinUnpack(normal), mat));
+    vert->tangent = SkinPack(SkinRotate(SkinUnpack(tangent), mat));
+    if (s_skinChecked.load(std::memory_order_relaxed) < kSkinCheckVertices)
+        SkinCheck(offset, binormalSign, normal, tangent, mat, vert);
+}
+#endif
 
 void __cdecl R_SkinXSurfaceWeight1(
                 const GfxPackedVertex *vertsIn,

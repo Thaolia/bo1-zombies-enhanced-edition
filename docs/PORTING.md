@@ -261,6 +261,7 @@ Base: upstream commit `102f699` (2026-10-03).
 | 2026-11-27 | No movie sound to restore on posix: every Bink movie BO1 can play is silent. Read from the retail headers (audio track count at offset 0x28): `main/video/*.bik` (`default`, `int_hudson_explains_2`, `int_reznov_disappearing_flashback`) and the `bik/*.bik` rawfiles of `code_post_gfx.ff` (`front_end_sp`, `front_end_coop`), `frontend.ff` (`frontend`, `int_shocking_1/2`) and `zombietron.ff` (`zmb_tron_victory`) all have 0 tracks; no zombies map zone holds a movie. The `R_Cinematic_Init: Unable to initialize sound` error is therefore harmless (the `dsound.h` shim reproduces a PC without a sound device) and stays | What the 64-bit builds lack, win64 included, is the movies themselves (`bink_stub.cpp`): the main-menu background and the Dead Ops victory movie. Bringing them back means a Bink video decoder (ffmpeg's `binkvideo`) behind the `Bink*` API, a separate piece of work |
 | 2026-11-28 | posix plays the xWMA RAM sounds: `third_party/wmav2` is FFmpeg 7.1's WMA v2 decoder cut down to xWMA (LGPL 2.1, README there), and `RamFrame` (`snd_driver_sdl2.cpp`) decodes one WMA frame (2048 samples) at a time on the audio thread into the same two block slots as MS-ADPCM, restarting the decoder at a loop's wrap. The voice gets iSND_CreateVoice's format: 6000 bytes a second a channel, 2230-byte packets mono, 4096 stereo. Found from the user's "no zombie screams on the Switch": a trace of `SD_StartAlias` on Kino showed 1647 of 2652 starts refused, all format 7 (WMA): zombie vocals, footsteps, cloth and gear, board breaks, sparks. `wmav2_test` matches Microsoft's own decode (`xWMAEncode.exe` of the DirectX SDK, both ways, `tests/platform/wmav2_vectors.py`) within one int16 step on a synthetic mono 44.1 kHz and stereo 48 kHz vector; once on the 26 xWMA sounds Kino played (not committed), the same except where Microsoft's 16-bit output clips (2 sounds peak above full scale) and in the last two frames of 2 sounds (up to 0.028). In game: 1486 WMA starts in 180 s, a WMA frame decodes in 0.05 ms on average, 1.15 ms at worst, on a desktop CPU | FFmpeg drops the frame left in the bit reservoir after the last packet; Microsoft plays it and the zones' `frame_count` counts it, so the port decodes it (without it the last frame differed and 2 Kino sounds came out 512 frames short). Vendored rather than linked: one decoder for Linux, OpenBSD and the Switch, no libavcodec soname for the Linux package to depend on. The decode state is about 80 KB a voice, kept outside `MixerVoice` (`s_wmaStreams`, 6 MB for the 74 voices); the tables of each format are built once on the game thread |
 | 2026-11-28 | The bursts of `snd: stream` lines (`amb_wind_alley_left/right`, `amb_theater_bg` restarting up to 100 times each) are the engine's, not the driver's: while the master volume `g_snd.volume` is silent, `SND_UpdateMasterVolumes` stops every non-UI voice each frame and the ambience entities restart their loops at once. Traced on Kino: `SND_FadeOut` from a server command at the game over (97.7 s), volume silent from 99.75 s, `SND_FadeIn` from the restarted map's first snapshot (`CG_SetInitialSnapshot`, 103.3 s); one run waited 81 s there. 304 stops of streamed voices, 300 from `SND_UpdateMasterVolumes`. The driver no longer logs a stream start while the master volume is silent: 17 lines in that run instead of about 300 | Nothing audible (the volume is 0) and the same on Windows: the engine code is shared and `SND_StartAliasStream` is the XAudio2 driver's word for word. Only the log line is the port's own, and on the Switch each line is a write to the SD card |
+| 2026-11-28 | Switch: the boot log is written by a thread of its own (`switch_main.cpp`: a 256 KB ring, the writer on core 1 fflushes each chunk and commits at most a second after its last write; a line that does not fit is written by its caller after the ring; an abort and the exit flush and commit first), and each `perf:` line gives `log <worst caller wait>/<worst commit> ms`. Two CMake options for the Switch target: `BO1_SWITCH_LTO` (LTO of `BO1Zombies` and `wmav2`, the decompiled code's `-fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks` repeated on the link; ON) and `BO1_SWITCH_EARLY_RA` (OFF: `-mearly-ra=none` on every compile and the link) | Asked by the user after reading bo2-360-nx and blur-nx, two Switch ports of Xbox 360 games: bo2-360-nx measured +1 % and a worst frame five times shorter for its log thread, +9.8 % for LTO; blur-nx found GCC 16.1's early register allocation dropping NEON two-register table lookups on the console only (our ELF has none of the self-indexed `tbl` it left, before or after LTO). Before, every caller (Backend, Main) waited for an FS IPC per line and, once a second, for an SD write. Built on the ext4 mirror: without LTO 419 s, with it 541 s (ccache does not cache the LTO link); both `-O2` (devkitPro's Release flags) and NRO 16.6 / 16.2 MB; `cntvct_el0` absent, `patch_ryujinx_mrs.py` patched its 38 sites in both. On the console (the user's runs, Kino, same settings both: 854x480 FSR 1.0 to 1080p, `com_maxfps 30`, handheld, CPU 1326 / GPU 307 MHz): Server thread 14.5 % to 10.5 % of a core with LTO, Main 14.4 % to 13.3 %, Backend the same, 23.7 to 24.8 fps (within the 20-30 fps spread between windows: the GPU sets the pace there); Nacht with LTO also played and exited cleanly. Log: callers wait 0.01-0.07 ms a line, commits take 2-7 ms on the log thread. LTO made the default |
 | 2026-11-24 | Arm ASR for deko3d: `tools/asr/make_asr_gl.py` commits the GL GLSL of the 27 permutations BO1 uses (14 distinct shaders) and `asr_table.h`, their reflection (Arm's resource names, deko3d slots, Vulkan bindings, samplers); the Switch build compiles them with uam (`bo1_asr_dksh`) | Committed output: the Switch build and CI keep only uam. Arm's prebuilt reflection is per 16-bit permutation and names other resources than our 32-bit variants, so the deko3d interface uses ours. Deterministic (two runs, same bytes); the Switch build passes. Not used by the engine yet |
 | 2026-11-24 | ZmClient: shader warming off by default, a Launch view option ("Préchauffage des shaders") that always passes `+set r_shaderWarming 0` or `1` | The user saw the shader warming on OpenBSD. The engine registers `r_shaderWarming` 0 but archived (flag 1, as SP), so a 1 set once by the game's graphics menu, or a `config.cfg` taken from another install, stays. `Com_StartupVariable(0)` runs again after `Com_StartupConfigs` in `Com_Init_Try_Block_Function`, so the command line wins over `config.cfg`. No engine change |
 | 2026-11-24 | Switch: each `perf:` line also gives the CPU, GPU and memory (EMC) clocks in MHz and the dock mode (`switch_perf.cpp`: `clkrst` since 8.0.0, `pcv` before, sessions opened at the first line and closed at exit; a failure logs `perf: no clock rates` once) | Asked by the user to compare the start menu's options (resolution, FSR 1.0, later ASR) across runs: the clocks change with the dock, the system's performance mode and overclocking tools, and a frame rate means little without them. Built for the Switch; not yet run (console or Ryujinx) |
@@ -2574,3 +2575,84 @@ down throws the special grenade, + pauses, - shows the scores), with the Switch 
   round trip, a duplicate falling back, unknown names skipped, 40 changes of one line keep a permutation, ASCII
   labels); `win32_gamepad.cpp` compiles for Linux; the NRO builds with devkitA64 without a new warning. Not yet run:
   the view on the console (the user's test).
+
+## Switch PGO (2026-11-28, asked by the user)
+
+Profile-guided optimisation of the Switch NRO, after blur-nx's method (a Switch port of the Xbox 360 Blur: +16 % with
+LTO there). Three steps, each in its own build folder of the ext4 mirror; sources and compile options must be the same
+in the training and the optimised builds (the `.gcda` names are the objects' paths below each build folder,
+`-fprofile-prefix-path`):
+
+1. **Training NRO**: configure with `-DBO1_SWITCH_PGO=generate` (LTO can stay off: GCC instruments before its
+   inliner). `src/platform/switch/switch_pgo.cpp` streams every object's counters (the `gcov_info` section,
+   `__gcov_info_to_gcda`) to `sdmc:/switch/bo1zm/pgo/bo1_pgo_<N>.stream` every 2 minutes, when the game loses the
+   focus and at exit. The boot log says `pgo: training build, 1010 objects` and one `pgo: dump` line each time. It runs
+   slower (17 fps on Ryujinx's Kino against 28): its fps mean nothing.
+2. **Merge** on the PC that built it: `tools/switch_pgo_merge.py <training build folder> <streams...>`. It runs
+   devkitA64's `gcov-tool merge-stream` into the training build's `BO1_SWITCH_PGO_DIR` (its `pgo/` by default), refuses
+   a folder that already holds `.gcda` files (merge-stream adds to them) and streams older than the training ELF, then
+   fills in each object's summary: the stream API leaves `runs` at 0 and `sum_max` at 0, which `-fprofile-use` needs
+   for its hot and never-run thresholds.
+3. **Optimised NRO**: `-DBO1_SWITCH_PGO=use -DBO1_SWITCH_PGO_DIR=<that folder>` (LTO on, the default):
+   `-fprofile-use -fprofile-correction -fprofile-partial-training`, `-Wno-error=coverage-mismatch` (a function changed
+   since the training keeps no profile). `switch_pgo.cpp` itself always warns there: its code differs without
+   `BO1_SWITCH_PGO_GENERATE`.
+
+No value profiles (`-fno-profile-values`): devkitA64's libgcov reads `tpidr_el0` for them, which `-mtp=soft` leaves at
+0 (blur-nx's training NRO crashed in 8 s). Retrain after any change to the hot code (the renderer's draw path, the
+mixer): blur-nx measured 13 % lost with a stale profile.
+
+Checked on Ryujinx (2026-11-28, Kino, 150 s): the training NRO wrote two periodic dumps (2 MB, 188-269 ms each); the
+merge gave 1010 `.gcda` files, `runs=1`, `sum_max` filled (`gcov-dump`); the LTO + PGO build from that test profile
+built in 593 s (NRO 17.4 MB, no self-indexed `tbl`, no `cntvct_el0`) and played Kino. The console profile and its
+measurement are the user's runs.
+
+### What the console's profile showed, and what changed (2026-11-28)
+
+The PGO training NRO's counts from three console sessions (Kino/Nacht, merged) name the hot code. Branch counts per
+file, then per function (the hot files compiled again with `-ftest-coverage` in the training build folder, the
+`.gcda` stamps set to the new notes', `gcov -j`):
+- the sound mixer, xWMA, ADPCM and DSP: about 31 % of all branches;
+- `sv_msg_write` (snapshot deltas): 8.5 %;
+- `win32_system`: 7 %, nearly all of it in `VirtualQuery`;
+- the D3D9 frontend and the deko3d backend: about 5 % together;
+- skinning: 1.2 %.
+
+Line counts named the functions:
+- `VirtualQuery`'s page-bitmap scan (`std::vector<bool>`): 3.1e11, the most executed code of the game;
+- `MixAccumulate`: 4.2e10;
+- `CM_TraceThroughBrush`: 3.7e10;
+- `MatrixTransformVertexAndBasis`: 2.7e10 (372 million calls);
+- `PrepareDraw`: 3.7e9;
+- the deko3d `DrawIndexed`: 0.8e9.
+
+Changes:
+- **`VirtualQuery`** (posix shim, `win32_system.cpp`, shared with Linux and OpenBSD). A reservation's committed pages
+  are coalesced runs (`src/platform/posix/page_runs.h`, a map lookup), no longer a bitmap scanned to the end of the
+  queried page's run. `Z_VirtualCommit` and `Z_VirtualDecommit` (`com_memory.cpp`) query every 4 KB page of their
+  range, so each call was quadratic. `page_runs_test` checks it against the bitmap: 4000 random commits and decommits,
+  every page's state and run length compared.
+- **`MixAccumulate`** (`snd_mix.cpp`): fixed-count forms for the four layouts the mixer uses (1 or 2 inputs, 2 or 4
+  outputs), with the same operations in the same order. `snd_mix_test` compares every count, 1-8 outputs, bit for bit
+  with the generic loop.
+- **`MatrixTransformVertexAndBasis`** (`r_model_skin.cpp`, `__aarch64__` only; the C form stays and still compiles
+  alone everywhere else). A NEON form of the same arithmetic. The C form packs through double, but
+  `(float)((float)(r * 127.0) + 127.5)` rounds as the float operations do: a float times 127 is exact in double, and so
+  is a float below 2^24 plus 127.5. The first 200 000 vertices are skinned both ways and the result logged once. On
+  Ryujinx's Kino it reported a position difference of 0 and 0 packed bytes off.
+- **A C++ allocation count** in each `perf:` line (`new <all>/<512 B or less> a frame`, a replacement `operator new`
+  in `switch_perf.cpp`). It also samples the callers for one window 90 s in (two frame records, ELF offsets). Kino on
+  Ryujinx made 575-613 a frame, all small; in the sampled 5 s window 63 945 came from `gb::deko3d::GetPipeline` (the next caller: 432). That function built a
+  `std::string` key of the `PipelineDesc` for every lookup (about 430 a frame), and now looks up through a
+  `string_view` (a transparent hash): only a new pipeline stores a key. The GL backend's `PipelineKey` builds its key
+  the same way (desktop and the Switch's GL path): not changed yet.
+
+Not done, on this evidence:
+- **blur-nx's deko3d command stage**: a thread that replays the render thread's deko3d calls. It moves only the
+  recording, the deko3d `DrawIndexed` share above, a fifth of the frontend's own `PrepareDraw`. blur-nx measured it as
+  a loss (-3.3 %) without a core of its own (the 4-core forwarder).
+- **The per-thread small-block allocator**: about 600 allocations a frame, and most of them were the pipeline key. Removing them costs less than an allocator in front of newlib.
+
+The changed functions keep no PGO profile until the next training (`-Wcoverage-mismatch` names them in the use build).
+
+On the console (the user's v2 training run, Kino, 2026-11-28, build 23:39): the NEON skinning check reported a position difference of 0 and 0 bytes off on 200 000 vertices; C++ allocations went from about 600 a frame to 5-8; the log's callers waited 0.02-0.04 ms a line while its commits took up to 10.8 ms on the log thread. That run's two streams trained the LTO + PGO NRO of 2026-11-29 00:08 (only `switch_pgo.cpp` without a profile, as expected); measured against the LTO-only NRO of the same sources (23:19) by the user on native TranZit, 480p without upscaling, handheld, CPU 1326 / GPU 307 MHz, both held at the 30 fps cap: over the windows at 30 fps (21 and 20 of 5 s), the threads used 80.2 % of a core with PGO against 89.4 % without (Main 23.1 / 25.4 %, Backend 18.9 / 21.7 %, Server 26.6 / 30.9 %), about 10 % less CPU for the same frames. Both runs played, exited cleanly and logged the NEON check at 0.

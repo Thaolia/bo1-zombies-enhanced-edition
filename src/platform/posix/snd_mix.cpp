@@ -115,9 +115,42 @@ void BuildVoiceSends(const float *panVolumes, int inputChannels, int outputChann
         }
 }
 
+namespace
+{
+// The channel counts as constants: the generic loop below, with its counts known only at run time, was the hottest
+// function of the console's PGO profile after VirtualQuery (2026-11-28); with constants GCC unrolls and vectorises it.
+// Same operations in the same order as the generic loop, so the same results.
+template <int In, int Out> void MixFixed(const float *src, int frames, const float *matrix, float *dst)
+{
+    float m[Out * In];
+    for (int i = 0; i < Out * In; ++i)
+        m[i] = matrix[i];
+    for (int f = 0; f < frames; ++f)
+    {
+        const float *in = src + f * In;
+        float *out = dst + f * Out;
+        for (int c = 0; c < Out; ++c)
+        {
+            float acc = out[c];
+            for (int s = 0; s < In; ++s)
+                acc += in[s] * m[c * In + s];
+            out[c] = acc;
+        }
+    }
+}
+} // namespace
+
 void MixAccumulate(const float *src, int frames, int inputChannels, const float *matrix, int outputChannels,
                    float *dst)
 {
+    if (inputChannels == 1 && outputChannels == 2)
+        return MixFixed<1, 2>(src, frames, matrix, dst);
+    if (inputChannels == 2 && outputChannels == 2)
+        return MixFixed<2, 2>(src, frames, matrix, dst);
+    if (inputChannels == 1 && outputChannels == 4)
+        return MixFixed<1, 4>(src, frames, matrix, dst);
+    if (inputChannels == 2 && outputChannels == 4)
+        return MixFixed<2, 4>(src, frames, matrix, dst);
     for (int f = 0; f < frames; ++f)
         for (int c = 0; c < outputChannels; ++c)
         {

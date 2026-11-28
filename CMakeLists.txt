@@ -405,6 +405,66 @@ else()
         target_sources(BO1Zombies PRIVATE ${PLATFORM_POSIX_FILES} ${PLATFORM_SWITCH_FILES}
                        ${GFX_D3D9EMU_FILES} ${GFX_BACKEND_NULL_FILES} ${GFX_BACKEND_GL_FILES}
                        ${GFX_BACKEND_DEKO3D_FILES})
+        # GCC 16.1's AArch64 early register allocation (on at -O2 and above) dropped NEON two-register table lookups
+        # in another devkitA64 port (blur-nx, app/CMakeLists.txt): garbage textures on the console only. sse2neon
+        # emits such lookups; turned off for the whole target and its LTO link.
+        option(BO1_SWITCH_EARLY_RA "Leave GCC's AArch64 early register allocation on (Switch; miscompiled NEON lookups)" OFF)
+        if(NOT BO1_SWITCH_EARLY_RA)
+            target_compile_options(BO1Zombies PRIVATE -mearly-ra=none)
+            target_compile_options(wmav2 PRIVATE -mearly-ra=none)
+            target_link_options(BO1Zombies PRIVATE -mearly-ra=none)
+        endif()
+        # Link-time optimisation of the whole program (bo2-360-nx measured +9.8 % on the console). The LTO link
+        # optimises each function with the options it was compiled with; the decompiled code's semantic flags (the
+        # GNU block above) are repeated on the link so that nothing the link creates is optimised without them. On
+        # Kino on the console it took 28 % off the Server thread's CPU (docs/PORTING.md, 2026-11-28).
+        option(BO1_SWITCH_LTO "Link-time optimisation of the Switch NRO" ON)
+        if(BO1_SWITCH_LTO)
+            include(CheckIPOSupported)
+            check_ipo_supported(RESULT BO1_IPO_OK OUTPUT BO1_IPO_ERROR LANGUAGES C CXX)
+            if(NOT BO1_IPO_OK)
+                message(FATAL_ERROR "BO1_SWITCH_LTO: LTO unsupported by this toolchain: ${BO1_IPO_ERROR}")
+            endif()
+            set_target_properties(BO1Zombies wmav2 PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
+            target_link_options(BO1Zombies PRIVATE -fno-strict-aliasing -fwrapv -fno-delete-null-pointer-checks)
+        endif()
+        # Profile-guided optimisation (docs/PORTING.md, "Switch PGO"; blur-nx's method, measured +16 % there with LTO):
+        #   generate: a training NRO that streams its branch counts to the SD (src/platform/switch/switch_pgo.cpp);
+        #   use: a build that reads the counts tools/switch_pgo_merge.py merged into BO1_SWITCH_PGO_DIR.
+        # The .gcda files are named by each object's path below the build folder (-fprofile-prefix-path), so the
+        # training and the optimised builds may live in different folders; sources and compile options must match.
+        # GCC instruments before its inliner, so the training build needs no LTO. No value profiles: devkitA64's
+        # libgcov reads tpidr_el0 for them, which -mtp=soft leaves at 0 (blur-nx's crash).
+        set(BO1_SWITCH_PGO "" CACHE STRING "Switch profile-guided optimisation: empty, generate or use")
+        set_property(CACHE BO1_SWITCH_PGO PROPERTY STRINGS "" generate use)
+        set(BO1_SWITCH_PGO_DIR "${CMAKE_BINARY_DIR}/pgo" CACHE PATH "Folder of the Switch PGO profile (.gcda files)")
+        if(BO1_SWITCH_PGO STREQUAL "generate")
+            set(BO1_PGO_FLAGS "-fprofile-generate=${BO1_SWITCH_PGO_DIR}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}"
+                -fno-profile-values -fprofile-update=single -fprofile-info-section=gcov_info)
+            target_compile_options(BO1Zombies PRIVATE ${BO1_PGO_FLAGS})
+            target_compile_options(wmav2 PRIVATE ${BO1_PGO_FLAGS})
+            target_link_options(BO1Zombies PRIVATE -fprofile-generate)
+            set_property(SOURCE "${SRC_DIR}/platform/switch/switch_pgo.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+                         BO1_SWITCH_PGO_GENERATE)
+            message(STATUS "Switch PGO: training build, profile names in ${BO1_SWITCH_PGO_DIR}")
+        elseif(BO1_SWITCH_PGO STREQUAL "use")
+            file(GLOB_RECURSE BO1_PGO_GCDA "${BO1_SWITCH_PGO_DIR}/*.gcda")
+            if(NOT BO1_PGO_GCDA)
+                message(FATAL_ERROR "BO1_SWITCH_PGO=use: no .gcda file in ${BO1_SWITCH_PGO_DIR} (tools/switch_pgo_merge.py)")
+            endif()
+            # A function changed since the training keeps no profile (coverage-mismatch, an error by default); code
+            # the sessions never ran is optimised as without a profile, not for size.
+            set(BO1_PGO_FLAGS "-fprofile-use=${BO1_SWITCH_PGO_DIR}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}"
+                -fprofile-correction -fprofile-partial-training -fno-profile-values -Wno-missing-profile
+                -Wno-error=coverage-mismatch)
+            target_compile_options(BO1Zombies PRIVATE ${BO1_PGO_FLAGS})
+            target_compile_options(wmav2 PRIVATE ${BO1_PGO_FLAGS})
+            target_link_options(BO1Zombies PRIVATE -fprofile-use -fprofile-partial-training)
+            list(LENGTH BO1_PGO_GCDA BO1_PGO_GCDA_COUNT)
+            message(STATUS "Switch PGO: ${BO1_PGO_GCDA_COUNT} .gcda files from ${BO1_SWITCH_PGO_DIR}")
+        elseif(NOT BO1_SWITCH_PGO STREQUAL "")
+            message(FATAL_ERROR "BO1_SWITCH_PGO must be empty, generate or use (got '${BO1_SWITCH_PGO}')")
+        endif()
         # The desktop entry (posix_main.cpp) is replaced by the libnx one (src/platform/switch/switch_main.cpp).
         set_source_files_properties("${SRC_DIR}/platform/posix/posix_main.cpp" PROPERTIES HEADER_FILE_ONLY ON)
         # aarch64 has no x86 SSE header: src/platform/switch/include/xmmintrin.h forwards to sse2neon (NEON).
@@ -608,6 +668,10 @@ else()
         target_include_directories(snd_mix_test PRIVATE "${SRC_DIR}")
         target_link_libraries(snd_mix_test PRIVATE m)
         target_compile_options(snd_mix_test PRIVATE -Wall -Wextra)
+        # VirtualQuery's committed-page runs (src/platform/posix/page_runs.h) against the page bitmap they replaced.
+        add_executable(page_runs_test "${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/page_runs_test.cpp")
+        target_include_directories(page_runs_test PRIVATE "${SRC_DIR}")
+        target_compile_options(page_runs_test PRIVATE -Wall -Wextra)
         message(STATUS "BO1: posix renders through the D3D9 frontend on the GL backend (null in headless runs); sound is a software mixer on SDL2, RAM voices only (docs/PORTING.md, phase 4)")
     else()
         message(WARNING "BO1: the ${BO1_PLATFORM} build is a work in progress and is expected to fail (docs/PORTING.md)")

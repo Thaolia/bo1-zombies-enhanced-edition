@@ -4,13 +4,16 @@
 
 #include "switch_perf.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <new>
 
 extern "C" void Switch_BootLogWrite(const char *text);
+extern "C" void Switch_BootLogTakeStats(unsigned *worstCallUs, unsigned *worstSyncUs); // switch_main.cpp
 extern const char *s_threadNames[15]; // qcommon/threads.cpp, indexed by the thread context
 
 namespace
@@ -119,6 +122,67 @@ int ClocksFormat(char *out, int size)
 }
 } // namespace
 
+// Every C++ allocation, counted for the perf line: whether a small-block allocator in front of newlib's malloc (one
+// lock for the whole process, switch-homebrew.md) could pay off is a question of how many the game makes a frame. The
+// other forms (nothrow, arrays) end here in libstdc++; delete stays libstdc++'s, which frees what malloc gave.
+// For one 5 s window, once the game has run for kCallerSampleAfter, each allocation also counts its caller and the
+// caller's caller (the frame-record chain, as diagAbortWithResult walks it), and the perf line names the busiest ones
+// as ELF offsets (addr2line on the .elf), so the code that allocates every frame can be found from one run.
+extern "C" char _start[];
+
+namespace
+{
+std::atomic<unsigned long long> s_news{0}, s_smallNews{0};
+std::atomic<bool> s_callerSampling{false};
+const double kCallerSampleAfter = 90.0;
+const int kCallerSlots = 1024;
+struct CallerSlot
+{
+    std::atomic<uintptr_t> key; // the caller's return address; 0 free
+    std::atomic<uintptr_t> outer;
+    std::atomic<unsigned> count;
+};
+CallerSlot s_callers[kCallerSlots];
+
+void CountCaller(uintptr_t caller, uintptr_t outer)
+{
+    const uintptr_t key = caller ^ (outer << 1);
+    for (unsigned i = unsigned((key >> 2) * 2654435761u) % kCallerSlots, n = 0; n < kCallerSlots;
+         ++n, i = (i + 1) % kCallerSlots)
+    {
+        uintptr_t seen = s_callers[i].key.load(std::memory_order_relaxed);
+        if (seen == 0 && s_callers[i].key.compare_exchange_strong(seen, key, std::memory_order_relaxed))
+        {
+            s_callers[i].outer.store(outer, std::memory_order_relaxed);
+            seen = key;
+        }
+        if (seen == key)
+        {
+            s_callers[i].count.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+} // namespace
+
+void *operator new(std::size_t size)
+{
+    s_news.fetch_add(1, std::memory_order_relaxed);
+    if (size <= 512)
+        s_smallNews.fetch_add(1, std::memory_order_relaxed);
+    if (s_callerSampling.load(std::memory_order_relaxed))
+    {
+        const uintptr_t *fp = static_cast<const uintptr_t *>(__builtin_frame_address(0));
+        const uintptr_t caller = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+        const uintptr_t *up = fp ? reinterpret_cast<const uintptr_t *>(fp[0]) : nullptr;
+        const uintptr_t outer = up && !(reinterpret_cast<uintptr_t>(up) & 15) && up > fp ? up[1] : 0;
+        CountCaller(caller, outer);
+    }
+    if (void *p = std::malloc(size ? size : 1))
+        return p;
+    throw std::bad_alloc();
+}
+
 extern "C" unsigned long long Switch_ThreadTicks(void)
 {
     u64 ticks = 0;
@@ -190,7 +254,13 @@ extern "C" void Switch_PerfFrame(void)
     char line[1024];
     int used = snprintf(line, sizeof(line), "perf: %.1f s, %.1f fps,", seconds, frames / seconds);
     used += ClocksFormat(line + used, (int)sizeof(line) - used);
-    used += snprintf(line + used, sizeof(line) - used, " |");
+    // the worst wait a log line cost its caller, and the worst SD commit of the log thread, over the window
+    unsigned logCallUs, logSyncUs;
+    Switch_BootLogTakeStats(&logCallUs, &logSyncUs);
+    used += snprintf(line + used, sizeof(line) - used, " log %.2f/%.1f ms,", logCallUs / 1000.0, logSyncUs / 1000.0);
+    // C++ allocations a frame over the window, and those of 512 bytes or less
+    used += snprintf(line + used, sizeof(line) - used, " new %.0f/%.0f a frame |", s_news.exchange(0) / double(frames),
+                     s_smallNews.exchange(0) / double(frames));
     const int count = Bo1_ThreadPerfSnapshot(threads, 32);
     std::map<unsigned, unsigned long long> current;
     for (int i = 0; i < count && used < (int)sizeof(line) - 48; ++i)
@@ -211,6 +281,40 @@ extern "C" void Switch_PerfFrame(void)
     }
     snprintf(line + used, sizeof(line) - used, "\n");
     Switch_BootLogWrite(line);
+
+    static double elapsed = 0.0;
+    static int callerState = 0; // 0 waiting, 1 sampling this window, 2 reported
+    elapsed += seconds;
+    if (callerState == 1)
+    {
+        s_callerSampling.store(false);
+        callerState = 2;
+        const uintptr_t base = reinterpret_cast<uintptr_t>(_start);
+        int order[kCallerSlots], slots = 0;
+        for (int i = 0; i < kCallerSlots; ++i)
+            if (s_callers[i].count.load())
+                order[slots++] = i;
+        std::sort(order, order + slots,
+                  [](int a, int b) { return s_callers[a].count.load() > s_callers[b].count.load(); });
+        char report[1024];
+        int n = snprintf(report, sizeof(report), "perf: allocations over %.1f s by caller (ELF offsets, caller < its caller):",
+                         seconds);
+        for (int k = 0; k < slots && k < 12 && n < (int)sizeof(report) - 48; ++k)
+        {
+            const CallerSlot &c = s_callers[order[k]];
+            const uintptr_t key = c.key.load(), outer = c.outer.load();
+            const uintptr_t caller = key ^ (outer << 1);
+            n += snprintf(report + n, sizeof(report) - n, " %u 0x%lx<0x%lx", c.count.load(),
+                          (unsigned long)(caller - base), (unsigned long)(outer ? outer - base : 0));
+        }
+        snprintf(report + n, sizeof(report) - n, "\n");
+        Switch_BootLogWrite(report);
+    }
+    else if (callerState == 0 && elapsed >= kCallerSampleAfter)
+    {
+        s_callerSampling.store(true);
+        callerState = 1;
+    }
 
     previous.swap(current);
     windowStart = now;
