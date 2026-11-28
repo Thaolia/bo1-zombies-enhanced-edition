@@ -1,5 +1,6 @@
 // Win32 process, time, memory, system information and module functions on POSIX (Linux).
 
+#include "page_runs.h"
 #include "win32_handles.h"
 #include <platform/launch_cfg.h>
 
@@ -101,7 +102,7 @@ struct Reservation
 {
     SIZE_T size;
     DWORD protect;
-    std::vector<bool> committed; // per page
+    PageRuns committed;
 };
 std::mutex s_memoryLock;
 // Built on first use and never destroyed, like the thread registry (win32_threads.cpp).
@@ -993,8 +994,8 @@ LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWO
             Bo1_SetLastError(ERROR_NOT_ENOUGH_MEMORY);
             return nullptr;
         }
-        Reservation reservation = {size, flProtect, std::vector<bool>(size / page, commit)};
-        Reservations()[(uintptr_t)base] = std::move(reservation);
+        Reservation reservation = {size, flProtect, PageRuns(size / page, commit)};
+        Reservations().insert_or_assign((uintptr_t)base, std::move(reservation));
         return base;
     }
     if (flAllocationType & MEM_COMMIT)
@@ -1017,8 +1018,7 @@ LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWO
             Bo1_SetLastError(ERROR_INVALID_PARAMETER);
             return nullptr;
         }
-        for (uintptr_t p = first; p < last; p += page)
-            it->second.committed[(p - it->first) / page] = true;
+        it->second.committed.Set((first - it->first) / page, (last - it->first) / page, true);
         return (LPVOID)first;
     }
     Bo1_SetLastError(ERROR_INVALID_PARAMETER);
@@ -1068,8 +1068,7 @@ BOOL VirtualFree(LPVOID lpAddress, SIZE_T dwSize, DWORD dwFreeType)
         // No decommit on the console: the pages stay mapped (they are not zeroed, but the engine only relies on that
         // for guard regions it re-commits, which is acceptable for bring-up). (docs/PORTING.md, phase 5)
 #endif
-        for (uintptr_t p = first; p < last; p += page)
-            it->second.committed[(p - it->first) / page] = false;
+        it->second.committed.Set((first - it->first) / page, (last - it->first) / page, false);
         return TRUE;
     }
     Bo1_SetLastError(ERROR_INVALID_PARAMETER);
@@ -1102,13 +1101,11 @@ SIZE_T VirtualQuery(LPCVOID lpAddress, PMEMORY_BASIC_INFORMATION lpBuffer, SIZE_
     }
     const Reservation &reservation = it->second;
     const size_t index = (address - it->first) / page;
-    const bool committed = reservation.committed[index];
-    size_t end = index;
-    while (end < reservation.committed.size() && reservation.committed[end] == committed)
-        ++end;
+    size_t runPages = 0;
+    const bool committed = reservation.committed.Query(index, &runPages);
     lpBuffer->AllocationBase = (PVOID)it->first;
     lpBuffer->AllocationProtect = reservation.protect;
-    lpBuffer->RegionSize = (end - index) * page;
+    lpBuffer->RegionSize = runPages * page;
     lpBuffer->State = committed ? MEM_COMMIT : MEM_RESERVE;
     lpBuffer->Protect = committed ? reservation.protect : 0;
     lpBuffer->Type = MEM_PRIVATE;

@@ -281,7 +281,7 @@ cache. The app must run in application mode (title takeover). Applet mode only g
 
 ## Start-up on the Switch
 `src/platform/switch/switch_main.cpp` (libnx entry) runs these steps in order:
-1. truncates `boot.log`;
+1. truncates `boot.log` and starts its writer thread (below);
 2. sets the cwd to the data dir;
 3. refuses applet mode;
 4. mounts romfs (`build.txt`, the link time);
@@ -290,6 +290,13 @@ cache. The app must run in application mode (title takeover). Applet mode only g
 6. shows the **start menu**, unless `skip_menu` is present;
 7. applies the backend (`BO1_GFX_BACKEND`, plus `SDL_VIDEODRIVER=dummy` for deko3d);
 8. calls `WinMain` with the start-up line.
+
+The boot log has one writer for the whole process, `Switch_BootLogWrite`: the console's FS gives a file one write
+handle. Callers copy their line into a 256 KB ring, and a thread on core 1 writes it to the SD. It `fflush`es each
+chunk (an FS IPC) and commits the file (`fsync`, an SD write) at most a second after its last write. A line that
+does not fit in the ring is written by its caller after the ring's lines, so none is lost. An abort
+(`diagAbortWithResult`) and the exit flush and commit everything first. Each `perf:` line gives the worst wait a line
+cost its caller and the worst commit (`log 0.02/8.1 ms`).
 
 The start menu lives in two parts:
 - `switch_launcher.cpp`: the libnx text console, the pad, the controller list and system screen (`hidLa`), and the

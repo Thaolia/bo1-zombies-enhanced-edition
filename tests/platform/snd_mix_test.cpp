@@ -32,6 +32,19 @@ bool Near(float a, float b)
     return std::fabs(a - b) <= 1e-6f * (1.0f + std::fabs(b));
 }
 
+// MixAccumulate as it was before its fixed-count forms (snd_mix.cpp): every channel count must give the same bits.
+void MixReference(const float *src, int frames, int inputChannels, const float *matrix, int outputChannels, float *dst)
+{
+    for (int f = 0; f < frames; ++f)
+        for (int c = 0; c < outputChannels; ++c)
+        {
+            float acc = dst[f * outputChannels + c];
+            for (int s = 0; s < inputChannels; ++s)
+                acc += src[f * inputChannels + s] * matrix[c * inputChannels + s];
+            dst[f * outputChannels + c] = acc;
+        }
+}
+
 void WriteWavS16Stereo(const char *path, const float *interleaved, int frames, int rate)
 {
     FILE *f = std::fopen(path, "wb");
@@ -166,6 +179,33 @@ int main(int argc, char **argv)
             ++mism;
     }
     Check(mism == 0, "two voices mix to the computed left/right reference, sample for sample");
+
+    // 3. Every channel count against the generic loop, bit for bit (the fixed 1/2-in, 2/4-out forms and the rest).
+    {
+        uint32_t seed = 12345;
+        auto rnd = [&seed]() {
+            seed = seed * 1664525u + 1013904223u;
+            return float(int32_t(seed >> 8) - (1 << 23)) / float(1 << 23);
+        };
+        for (int in = 1; in <= 2; ++in)
+            for (int out : {1, 2, 4, 6, 8})
+            {
+                const int n = 481;
+                std::vector<float> src(n * in), m(in * out), a(n * out), b;
+                for (float &v : src)
+                    v = rnd();
+                for (float &v : m)
+                    v = rnd();
+                for (float &v : a)
+                    v = rnd();
+                b = a;
+                MixAccumulate(src.data(), n, in, m.data(), out, a.data());
+                MixReference(src.data(), n, in, m.data(), out, b.data());
+                char what[96];
+                std::snprintf(what, sizeof(what), "MixAccumulate %d in, %d out: the generic loop's bits", in, out);
+                Check(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0, what);
+            }
+    }
 
     if (argc > 1)
         WriteWavS16Stereo(argv[1], bus.data(), frames, rate);

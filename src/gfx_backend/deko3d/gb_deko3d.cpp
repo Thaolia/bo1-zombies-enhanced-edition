@@ -29,6 +29,7 @@
 #include <limits>
 #include <map>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -675,7 +676,18 @@ void FlushUploads()
     ++s_upFlushes;
 }
 
-std::unordered_map<std::string, Pipeline *> s_pipelines;
+// Keyed by the PipelineDesc's bytes. The draw path looks a pipeline up whenever the frontend's state changed (about 430
+// times a frame on Kino): a std::string key built for each lookup was a heap allocation each time, 98 % of the game's
+// C++ allocations (console perf line, 2026-11-28). Lookups go through a string_view; only a new pipeline stores a key.
+struct PipelineKeyHash
+{
+    using is_transparent = void;
+    size_t operator()(std::string_view key) const
+    {
+        return std::hash<std::string_view>()(key);
+    }
+};
+std::unordered_map<std::string, Pipeline *, PipelineKeyHash, std::equal_to<>> s_pipelines;
 std::unordered_map<std::string, Sampler *> s_samplers;
 
 void FillCaps()
@@ -1501,10 +1513,11 @@ const gb::Pipeline *GetPipeline(const PipelineDesc &desc)
     static int dbg = 0;
     if (dbg < 8)
         Log("GetPipeline #%d (vs %p ps %p)", dbg++, (const void *)desc.vertex, (const void *)desc.pixel);
-    std::string key(reinterpret_cast<const char *>(&desc), sizeof(desc));
-    Pipeline *&slot = s_pipelines[key];
-    if (slot)
-        return slot->valid ? slot : nullptr;
+    const std::string_view key(reinterpret_cast<const char *>(&desc), sizeof(desc));
+    const auto found = s_pipelines.find(key);
+    if (found != s_pipelines.end() && found->second)
+        return found->second->valid ? found->second : nullptr;
+    Pipeline *&slot = found != s_pipelines.end() ? found->second : s_pipelines[std::string(key)];
     const Shader *vs = static_cast<const Shader *>(desc.vertex);
     const Shader *ps = static_cast<const Shader *>(desc.pixel);
     slot = new Pipeline();
