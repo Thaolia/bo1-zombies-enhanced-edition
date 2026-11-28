@@ -52,8 +52,10 @@ not.
   software mixer on an SDL2 device. The engine still owns the voice table and computes each voice's speaker map and
   send levels; the driver turns that into samples — the MS-ADPCM/PCM decode (`snd_adpcm`) and the send matrices
   (`snd_mix`, ported from `SDXA2_UpdateVoiceSends`) are factored out pure and unit-tested. RAM voices play their asset
-  where the zone holds it, as XAudio2's source buffer: PCM16 in place, MS-ADPCM one 512-frame block at a time on the
-  audio thread, so a start decodes nothing. Streamed voices
+  where the zone holds it, as XAudio2's source buffer: PCM16 in place, MS-ADPCM one 512-frame block and xWMA one
+  2048-sample WMA frame at a time on the audio thread, so a start decodes nothing. xWMA, which XAudio2 decodes itself
+  and most short sounds use (zombie vocals, footsteps), goes through `third_party/wmav2`, FFmpeg's WMA v2 decoder cut
+  down to it (LGPL 2.1, its own static library so the engine's flags stay out of it). Streamed voices
   (music, long ambience: the engine's stream thread reads the file, the driver decodes each window into one of two
   chunks per voice, as XAudio2 queues two buffers). The buses are XAudio2's, rendered in its 480-frame quantum:
   dry to the master or novoice bus, wet to the 4-channel radverb bus, radverb into novoice (compressor), novoice into
