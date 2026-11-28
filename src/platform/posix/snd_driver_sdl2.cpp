@@ -817,10 +817,14 @@ void __cdecl SD_UpdateStreamVoice(int voiceIndex)
             iSND_ChannelError(voiceIndex);
             return;
         }
-        // One line a stream start, so a player's log shows which music and long sounds played.
-        Com_Printf(16, "snd: stream %u '%s', %u ch, %u Hz, %u frames\n", streamVoice,
-                   g_snd.voice[voiceIndex].alias ? g_snd.voice[voiceIndex].alias->name : "?",
-                   header->channel_count, header->frame_rate, header->frame_count);
+        // One line a stream start, so a player's log shows which music and long sounds played. Not while the master
+        // volume is silent (SND_UpdateMasterVolumes' test): the engine then stops every voice each frame and the
+        // looping ambience restarts at once, hundreds of starts across a game over's fade, each line an SD write on
+        // the Switch.
+        if (g_snd.volume.value >= 0.0000152879f || g_snd.volume.goal >= 0.0000152879f)
+            Com_Printf(16, "snd: stream %u '%s', %u ch, %u Hz, %u frames\n", streamVoice,
+                       g_snd.voice[voiceIndex].alias ? g_snd.voice[voiceIndex].alias->name : "?",
+                       header->channel_count, header->frame_rate, header->frame_count);
         const unsigned int lengthMS = unsigned(1000LL * header->frame_count / header->frame_rate);
         SND_SetSoundFileVoiceInfo(voiceIndex, header->channel_count, header->frame_rate, lengthMS, 0, SFLS_LOADED);
         SND_UpdateVoice(&g_snd.voice[voiceIndex], 0.0f);
