@@ -331,8 +331,9 @@ Switch included. Every package with game data also gets `mods/unlimitedpap`'s Pa
 The Switch NRO is built with link-time optimisation, and with profile-guided optimisation when
 `~/.cache/bo1zm-pgo/switch` holds a profile (`--switch-pgo DIR` names another, `--no-switch-pgo` builds without):
 `docs/PORTING.md`, "Switch PGO", trains one on the console (`--switch-pgo-train` packages the training NRO). A
-profile only fits sources compiled from the folder it was trained in, so `make_dist.sh` checks that `--work`'s mirror
-is that folder. The package's VERSION.txt names the profile.
+profile only fits sources compiled from the folder it was trained in: when `--work`'s mirror is elsewhere, or there is
+no profile, the NRO is built without PGO (a profile named with `--switch-pgo` must fit, or the script stops). The
+package's VERSION.txt names the profile, or says none.
 
 ##### Release on GitHub
 

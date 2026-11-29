@@ -2606,11 +2606,13 @@ in the training and the optimised builds (the `.gcda` names are the objects' pat
    (`-fprofile-prefix-map` and `-ffile-prefix-map` tried). The first dist with the profile trained in
    `/home/james/build/bo1-switchopt/src` compiled `~/.cache/bo1zm-dist/src`, and 23 736 "source locations have changed"
    warnings meant it had no profile. So `switch_pgo_merge.py` writes the training sources' path in the profile
-   (`source_dir.txt`), and `make_dist.sh` stops when its mirror is elsewhere. `make_dist.sh --switch-pgo-train switch`
+   (`source_dir.txt`). When the mirror is elsewhere, or the profile has no `source_dir.txt`, `make_dist.sh` builds the
+   NRO without PGO and says so (asked by the user on 2026-11-29); a profile named with `--switch-pgo` must fit, or it
+   stops. `make_dist.sh --switch-pgo-train switch`
    packages the training NRO built from the dist's own mirror (`<work>/switch-pgo-train`), then
    `tools/switch_pgo_merge.py <work>/switch-pgo-train <streams> --install ~/.cache/bo1zm-pgo/switch`. The profile there
    (2026-11-29) is the user's v2 training run, on the sources of 8ebb6f2 in `/home/james/build/bo1-switchopt/src`: until
-   the next training, the Switch dist builds with `--work /home/james/build/bo1-switchopt`.
+   the next training, a Switch dist with PGO builds with `--work /home/james/build/bo1-switchopt`.
 
 No value profiles (`-fno-profile-values`): devkitA64's libgcov reads `tpidr_el0` for them, which `-mtp=soft` leaves at
 0 (blur-nx's training NRO crashed in 8 s). Retrain after any change to the hot code (the renderer's draw path, the

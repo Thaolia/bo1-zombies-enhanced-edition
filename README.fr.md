@@ -425,5 +425,6 @@ Le NRO Switch est construit avec l'optimisation à l'édition de liens (LTO), et
 (PGO) quand `~/.cache/bo1zm-pgo/switch` contient un profil (`--switch-pgo DOSSIER` en désigne un autre,
 `--no-switch-pgo` construit sans) : `docs/PORTING.md`, « Switch PGO », explique comment en entraîner un sur la console
 (`--switch-pgo-train` met le NRO d'entraînement dans le paquet). Un profil ne convient qu'aux sources compilées depuis
-le dossier où il a été entraîné : `make_dist.sh` vérifie que le miroir de `--work` est ce dossier.
-Le VERSION.txt du paquet nomme le profil.
+le dossier où il a été entraîné : si le miroir de `--work` est ailleurs, ou s'il n'y a pas de profil, le NRO est
+construit sans PGO (un profil donné par `--switch-pgo` doit convenir, sinon le script s'arrête). Le VERSION.txt du
+paquet nomme le profil, ou indique qu'il n'y en a pas.

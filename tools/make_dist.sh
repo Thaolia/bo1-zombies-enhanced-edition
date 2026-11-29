@@ -39,6 +39,7 @@
 #   --switch-pgo DIR the Switch NRO's PGO profile: the .gcda files tools/switch_pgo_merge.py made from a training
 #                    NRO's streams (docs/PORTING.md, "Switch PGO"), trained on the same sources. Without one the NRO
 #                    is built with LTO only           default: ~/.cache/bo1zm-pgo/switch when it holds .gcda files
+#                    trained on --work's mirror (otherwise no PGO, with a warning)
 #   --no-switch-pgo  the Switch NRO without a profile, even when the default folder has one
 #   --switch-pgo-train  the Switch package gets the PGO training NRO instead (built in --work's switch-pgo-train/,
 #                    from the same mirror as the optimised one: a profile only fits sources compiled from the path it
@@ -158,14 +159,21 @@ if [ "$SWITCH_PGO_TRAIN" = 1 ]; then
 fi
 # GCC checks each function's profile against its source file's path as the compiler was given it: a profile trained
 # on sources elsewhere than this mirror matches nothing (every function "source locations have changed"), and the NRO
-# would silently have none. switch_pgo_merge.py writes the training path beside the profile.
+# would silently have none. switch_pgo_merge.py writes the training path beside the profile. A profile given with
+# --switch-pgo must fit; the default folder's is skipped when it does not, and the NRO is built without PGO.
+pgo_unusable() {
+    [ "$SWITCH_PGO_SET" = 1 ] && die "--switch-pgo: $1"
+    wants switch && echo "switch: no PGO, the default profile does not fit: $1" >&2
+    SWITCH_PGO=""
+}
 if [ -n "$SWITCH_PGO" ]; then
     if [ ! -f "$SWITCH_PGO/source_dir.txt" ]; then
-        die "--switch-pgo: $SWITCH_PGO has no source_dir.txt (tools/switch_pgo_merge.py writes it): its training sources are unknown"
+        pgo_unusable "$SWITCH_PGO has no source_dir.txt (tools/switch_pgo_merge.py writes it): its training sources are unknown"
+    else
+        pgo_source="$(cat "$SWITCH_PGO/source_dir.txt")"
+        [ "$pgo_source" = "$WORK/src" ] ||
+            pgo_unusable "the profile in $SWITCH_PGO was trained on sources at $pgo_source, this build compiles $WORK/src: GCC would match none of it. Build with --work $(dirname "$pgo_source"), or train again with --switch-pgo-train"
     fi
-    pgo_source="$(cat "$SWITCH_PGO/source_dir.txt")"
-    [ "$pgo_source" = "$WORK/src" ] ||
-        die "--switch-pgo: the profile in $SWITCH_PGO was trained on sources at $pgo_source, this build compiles $WORK/src: GCC would match none of it. Build with --work $(dirname "$pgo_source"), or train again with --switch-pgo-train"
 fi
 LOGS="$OUT/logs"
 mkdir -p "$LOGS"
