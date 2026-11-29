@@ -6,11 +6,22 @@ ZmClient makes the Vulkan files from the player's own game (2026-11-23): its Ins
 wraps: both write the same bytes). The Windows package carries Khronos' `glslang.exe` 16.6.0 and its licence
 (`third_party/glslang`); on Linux ZmClient uses the system's glslang.
 
-Status (2026-11-24): steps 1-3 and 7 done; step 5 done but for two checks (Kino's cyan glow, NVIDIA and AMD); step 6
-done on PC (Arm ASR with its reactive mask), all merged into `switch`. Open: step 4 (GL/Vulkan parity screenshots on
-Linux, never run), ASR on the Switch (step 6, item 4: on the console since 2026-11-25) and Vulkan on OpenBSD (step 8:
-reaches the menu on an Intel UHD 630 since the xenocara driver fix, 2026-11-26; `r_mod_upscale` runs FSR 1.0 and Arm ASR on Linux, seen 2026-11-26). The OpenBSD build itself (GL) ran on the user's machine on 2026-11-24
-(`6ae8bd5`, started from ZmClient).
+Status (2026-11-29), everything below merged into `switch` (the `vulkan`, `vulkan-openbsd` and `obsd-vkfix` branches
+are merged and deleted):
+- Done: steps 1-3 (FSR 1.0, SPIR-V pack, Vulkan on Linux), step 5 (win64), step 6 on PC (Arm ASR with its reactive
+  mask), step 7 (SSAA and native AA).
+- Open:
+  - step 2: the SPIR-V pack is not compressed (477.6 MB in every package that carries it);
+  - step 4: the GL/Vulkan parity screenshots on Linux, never run;
+  - step 5: Kino's missing cyan glow (GL too, a frontend difference) and a run on NVIDIA and AMD;
+  - step 6, item 4 (ASR on the Switch): it runs on the console since 2026-11-25. Its 23.3 ms of GPU at 537 MHz were
+    measured with sharpening; without RCAS, as it now runs, ~21 ms are expected but not measured. Open: the
+    keep-or-drop verdict, auto exposure (off on deko3d, never tried on the console) and the 854-pixel edge there;
+  - step 6, ASR's known limits on every platform: camera-only motion vectors (the viewmodel and zombies may ghost), FSR
+    1.0 in split screen, no mip bias;
+  - step 8 (OpenBSD): the menu runs on the user's Intel UHD 630 since the xenocara driver fix (2026-11-26); Kino then
+    crashed just before the HUD under Vulkan (GL works), and the crash's log is awaited.
+
 Each step updates this file, `docs/RENDERER.md` and `docs/PORTING.md` (phase 9) in the session that does it.
 
 ## Goals and constraints
@@ -79,8 +90,8 @@ What was built is described in `docs/RENDERER.md`, "Upscaling". In short, and wh
 - Results on the zombies zones' pack (13 704 shaders): 0 rejected, two runs byte-identical (md5 `9414a2c5…`), 6 min 42
   s on 8 threads.
 - Open: the pack is **477.6 MB** against 132.8 MB of GLSL. SPIR-V is that verbose; stripping debug names saves only
-  1.5 %, zlib about 70 %. Compressing each payload (the entry's reserved field holding the inflated size) is planned
-  before the packages carry it (step 5).
+  1.5 %, zlib about 70 %. Compressing each payload (the entry's reserved field holding the inflated size) was planned
+  before the packages carried it (step 5), but they carry it uncompressed (2026-11-29): still to do.
 - `#version 430` and `GL_ARB_shader_texture_lod`: the pack's `#if GL_ARB_shader_texture_lod` block keeps
   `textureLod` only when that macro is defined. glslang (GL and Vulkan) and uam both define it, so nothing changes.
 - The FSR 1.0 vertex shader reads `gl_VertexIndex` when glslang targets Vulkan (`#ifdef VULKAN`); its GL and DKSH
@@ -392,7 +403,7 @@ with headroom. Two modes:
   keeps its position); screenshots on win64 and Linux; frame times at 1.5x and 2x on the user's Iris Xe.
 - Estimate: 1-2 sessions for SSAA, 1 for native AA once ASR works.
 
-## Step 8 — OpenBSD (last, after ASR and SSAA) — reaches the menu on an Intel UHD 630 (2026-11-26)
+## Step 8 — OpenBSD (last, after ASR and SSAA) — reaches the menu on an Intel UHD 630; Kino crashes (log awaited)
 The OpenBSD build without Vulkan ran on the user's machine on 2026-11-24 (`6ae8bd5`, GL, started from ZmClient; a
 shader warming phase at start was their only remark). This step adds the Vulkan backend to it.
 - `BO1_VULKAN` was already ON for every posix target: only the OpenBSD builds made before Vulkan lacked it. A fresh
@@ -430,7 +441,9 @@ shader warming phase at start was their only remark). This step adds the Vulkan 
   (`posix_vkhost.cpp`, OpenBSD only) sets `VK_ADD_DRIVER_FILES` to that folder before SDL loads Vulkan, unless the
   player set `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` or `VK_ADD_DRIVER_FILES`. The crash was retail's: `R_InitGraphicsApi`
   ignored `R_PreCreateWindow`'s failure and `R_SetCustomResolution` called the null `dx.d3d9`; it now stops with
-  `R_FatalInitError("Couldn't initialize renderer")`.
+  `R_FatalInitError("Couldn't initialize renderer")`. Merged into `switch` (`5d0276f`, 2026-11-28).
+- Open: on the same machine, Kino under Vulkan crashed just before the HUD appeared (GL runs it). The crash's log
+  line has not come back yet; ask the player for `console_mp.log` (with `logfile 2`) before guessing.
 
 ## Totals
 | Part | Sessions |
@@ -443,12 +456,14 @@ shader warming phase at start was their only remark). This step adds the Vulkan 
 | Vulkan on OpenBSD (step 8, last) | 0.5-1 |
 
 ## Working rules for this plan
-- Work in a sibling worktree `../BO-Zombies_switch_vulkan` (every step touches 5+ files); merge into `switch` step by
-  step.
+- Work in a sibling worktree (every step touches 5+ files; the first ones used `../BO-Zombies_switch_vulkan`, since
+  deleted); merge into `switch` step by step.
 - Build posix from the ext4 mirror; between merges build only `win64-msvc`; build `win32-msvc` before each merge.
 - `src/gfx_d3d9emu/` stays free of Vulkan calls; the Vulkan backend talks only to its host and to the contract.
 
-## Assumptions to confirm
-- FSR1 starts with variant A (whole frame, HUD included); variant B (native HUD) comes with ASR's scene/HUD split.
-- On Windows the default stays native D3D9; Vulkan is chosen in ZmClient or by the dvar.
-- OpenBSD provides `libvulkan` and Mesa's Vulkan drivers (radv, anv) on the players' machines.
+## Assumptions (settled)
+- FSR1 started with variant A (whole frame, HUD included); variant B (native-size HUD) came with ASR's scene/HUD split
+  and serves FSR 1.0 and SSAA too (steps 6 and 7).
+- On Windows the default stays native D3D9; Vulkan is chosen in ZmClient or by `r_mod_gfxApi` (step 5).
+- OpenBSD: `vulkan-loader` is a package, and xenocara's Mesa brings the drivers (anv seen on the user's UHD 630), with
+  their manifests outside the loader's search path, which the posix host adds (step 8).
