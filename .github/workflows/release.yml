@@ -9,6 +9,10 @@
 # the OpenBSD one (a .tar.gz: OpenBSD's base system has tar, not unzip) holds a program for the release and one for
 # -current, and takes its game files from a Windows or Linux install made with ZmClient.
 #
+# Once the release exists, the "pages" job republishes the Switch web installer (installer-pages.yml) with this
+# release's Switch package and links to its other packages. It fails, without touching the release, while the
+# repository's Pages are not enabled with "GitHub Actions" as source.
+#
 # The June 2010 DirectX SDK is downloaded from Microsoft: every build reads its headers, the Windows one links
 # d3dx9.lib, and the Windows package ships the two redistributable DLLs of its Redist cabinets (d3dx9_43, xinput1_3).
 name: Release
@@ -426,3 +430,14 @@ jobs:
               `zmclient` and `zmadmin`), and the game files of a Windows or Linux install made with zmclient (there
               is no ffconv for OpenBSD). Not yet tried on a real OpenBSD machine. See
               `BO1Zombies_openbsd_nodata/README.txt`.
+
+  pages:
+    name: Web installer (GitHub Pages)
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/installer-pages.yml
+    with:
+      tag: ${{ inputs.tag }}

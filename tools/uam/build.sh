@@ -7,9 +7,10 @@
 #
 # Output: build/uam/windows/uam.exe (MinGW-w64, only KERNEL32 and msvcrt) and build/uam/linux/uam (statically
 # linked), with uam-LICENSE.txt beside each. wasm builds build/uam/wasm/uam.mjs + uam.wasm with emscripten (emcc on
-# the PATH: source emsdk_env.sh), an ES module the browser installer (tools/webinstaller) runs once per shader. The sources are uam's v1.1.0 tag, the version devkitPro's binary
-# reports, fetched into $UAM_WORK (default ~/.cache/uam) and built there. Needs git, meson, ninja, bison, flex,
-# python3-mako, gcc/g++ and, for windows, the x86_64 MinGW-w64 toolchain (mingw-w64).
+# the PATH: source emsdk_env.sh), an ES module the browser installer (tools/webinstaller) instantiates once per
+# shader. The sources are uam's v1.1.0 tag, the version devkitPro's binary reports, fetched into $UAM_WORK (default
+# ~/.cache/uam) and built there. Needs git, meson, ninja, bison, flex, python3-mako, gcc/g++ and, for windows, the
+# x86_64 MinGW-w64 toolchain (mingw-w64).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -56,9 +57,11 @@ endian = 'little'
 INI
 
 # Mesa's p_config.h finds the byte order from the CPU family and knows no wasm32. INVOKE_RUN=0 and EXIT_RUNTIME: the
-# installer calls main itself, once per fresh instance.
+# installer calls main itself, once per fresh instance. IMPORTED_MEMORY: those instances share one memory per worker
+# (tools/webinstaller/uam-compiler.mjs), since browsers reserve gigabytes of address space for every wasm memory and
+# free it only when it is garbage-collected.
 EM_LINK="'-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sENVIRONMENT=worker,node', '-sINVOKE_RUN=0', '-sEXIT_RUNTIME=1', \
-'-sALLOW_MEMORY_GROWTH=1', '-sFORCE_FILESYSTEM=1', '-sEXPORTED_RUNTIME_METHODS=FS,callMain'"
+'-sALLOW_MEMORY_GROWTH=1', '-sIMPORTED_MEMORY=1', '-sFORCE_FILESYSTEM=1', '-sEXPORTED_RUNTIME_METHODS=FS,callMain'"
 cat > "$WORK/emscripten.ini" << INI
 [binaries]
 c = 'emcc'

@@ -26,7 +26,8 @@ La page est publiée sur <https://thaolia.github.io/bo1-zombies-enhanced-edition
       la compare à la zone d'origine ;
    3. `shaders.pack` ;
    4. `shaders.dksh` : chaque shader est compilé par **uam** (`uam-worker.mjs`, un pool de workers avec une instance
-      uam neuve par shader), puis le tout est assemblé par `dkshpack.mjs`, comme le fait `make_dksh_pack.py` ;
+      uam neuve par shader, sur une seule mémoire par worker), puis le tout est assemblé par `dkshpack.mjs`, comme le
+      fait `make_dksh_pack.py` ;
    5. les fichiers de la release (`release.mjs`) : le `.nro`, `mods/` et `main/playlists_sp.info`, le `.nro` en
       dernier.
 
@@ -85,23 +86,34 @@ publiée la plus récente.
     et le même `shaders.pack`. Pour ce dernier, `ffconv.exe` compile MojoShader avec les calculs flottants en SSE
     (voir `docs/PORTING.md`).
   - `tests/webinstaller/ffconv_node.mjs` le lance sous Node sur une installation, pour comparer.
-- **uam** (`tools/uam/build.sh wasm`, en v1.1.0 comme les uam Windows et Linux) compile les 13 704 shaders sans en
-  rejeter aucun. Deux exécutions donnent les mêmes octets : on crée une instance neuve par shader à partir d'un
-  module compilé une seule fois. Comme avec `uam.exe`, une partie des shaders diffèrent de quelques octets de ceux
-  de l'uam Linux natif, à taille égale, parce que la sortie d'uam dépend de ses adresses de tas. Seule la console
-  peut trancher.
+- **uam** (`tools/uam/build.sh wasm`, en v1.1.0 comme les uam Windows et Linux) crée une instance neuve par shader à
+  partir d'un module compilé une seule fois : deux exécutions donnent donc les mêmes octets. Sous Node, il a compilé
+  les 13 704 shaders sans en rejeter aucun (219 s, 7 workers).
+  - Les instances d'un même worker partagent une seule mémoire, remise à zéro avant chaque shader. Avec une mémoire
+    par instance, Edge manquait d'espace d'adressage (« Cannot allocate Wasm memory for new instance »).
+  - La mémoire partagée donne les mêmes octets que des mémoires neuves (vérifié sur 200 shaders, avec un worker et
+    avec sept).
+  - Comme avec `uam.exe`, une partie des shaders diffèrent de quelques octets de ceux de l'uam Linux natif, à taille
+    égale, parce que la sortie d'uam dépend de ses adresses de tas. Seule la console peut trancher.
 - `tests/webinstaller/modules_test.mjs` teste le lecteur de release, l'écrivain ZIP64 (avec `--big`, une entrée de
   4,5 Go) et l'écrivain DKSH (octet pour octet contre le pack de `make_dksh_pack.py`).
 - `tests/webinstaller/dksh_node.mjs` compile un `shaders.pack` avec le pool de workers sous Node.
 
 ## Publication
 
-Après une release, lancez *Actions > Installer pages > Run workflow*, avec son tag si besoin. La source Pages du
-dépôt doit être réglée sur *GitHub Actions*. Le workflow :
+Le workflow *Release* republie le site tout seul une fois la release créée : son job `pages` appelle
+`installer-pages.yml` avec le tag de la release, et la page installe donc toujours la release la plus récente.
+*Actions > Installer pages > Run workflow* le lance à la main, avec un tag plus ancien si besoin. La source Pages du
+dépôt doit être réglée sur *GitHub Actions* ; sinon le job `pages` échoue, sans toucher à la release. Le workflow :
 - construit `generated/` ;
 - télécharge le paquet switch de la release et le vérifie ;
 - refuse tout site qui contiendrait un fichier du jeu ;
 - puis déploie.
+
+La page donne aussi un lien vers chaque paquet de cette release (Windows, Linux, Switch, OpenBSD) :
+`release/info.json` les liste avec les adresses de téléchargement de GitHub. Seul le paquet switch est recopié sur le
+site, les autres restent sur GitHub. Une branche `gh-pages` contenant les archives ferait la même chose, mais chaque
+clone du dépôt les téléchargerait.
 
 L'architecture (une page qui convertit dans le navigateur, un service worker pour le ZIP en streaming, la release
 recopiée sur le même domaine) reprend celle de l'installeur

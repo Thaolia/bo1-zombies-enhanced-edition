@@ -1,12 +1,14 @@
 # Publishes the Switch web installer (tools/webinstaller) on the repository's GitHub Pages site.
 #
-# Started by hand only (Actions > Installer pages > Run workflow), after a release: the Release workflow publishes
-# with the GITHUB_TOKEN, whose events start no other workflow. Pages must be enabled with "GitHub Actions" as source.
+# The Release workflow calls it once the release exists (job "pages"), so the site always installs the newest release;
+# it also runs by hand (Actions > Installer pages > Run workflow), e.g. for an older tag. A release published with the
+# GITHUB_TOKEN starts no other workflow through its events, hence the call rather than an `on: release` trigger. Pages
+# must be enabled with "GitHub Actions" as source.
 #
 # The site holds the page, the WebAssembly converters built here (ffconv, uam) and the Switch package of a release,
-# copied to the same origin so the page can read it. It holds NO file of the game (CLAUDE.md: never upload game data):
-# the player's browser converts their own Black Ops on their own machine. The checks below refuse a package or a site
-# that would carry any.
+# copied to the same origin so the page can read it. The release's other packages are only linked (release/info.json),
+# never copied. It holds NO file of the game (CLAUDE.md: never upload game data): the player's browser converts their
+# own Black Ops on their own machine. The checks below refuse a package or a site that would carry any.
 name: Installer pages
 
 on:
@@ -15,6 +17,12 @@ on:
       tag:
         description: "Release whose Switch package the page installs (empty: the newest published release)"
         required: false
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release whose Switch package the page installs"
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -82,7 +90,11 @@ jobs:
           gh release download "$TAG" --pattern '*_switch.zip' --dir dl
           [ "$(ls dl | wc -l)" -eq 1 ] || { echo "release $TAG: expected one Switch package"; ls dl; exit 1; }
           node tools/webinstaller/check-release.mjs dl/*_switch.zip
-          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          # What the page shows: the tag and every package of the release, as links to GitHub's own downloads.
+          gh release view "$TAG" --json tagName,assets --jq '.tagName as $t | {tag: $t, assets: [.assets[] |
+              {name, size, url: ("https://github.com/" + $ENV.GITHUB_REPOSITORY + "/releases/download/"
+              + ($t | @uri) + "/" + (.name | @uri))}]}' > info.json
+          cat info.json
       - name: Assemble the site
         run: |
           w=tools/webinstaller
@@ -92,7 +104,7 @@ jobs:
           cp $w/generated/ffconv.mjs $w/generated/ffconv.wasm $w/generated/uam.mjs $w/generated/uam.wasm \
               $w/generated/uam-LICENSE.txt _site/generated/
           cp dl/*_switch.zip _site/release/BO1Zombies_switch.zip
-          printf '{"tag": "%s"}\n' "$TAG" > _site/release/info.json
+          cp info.json _site/release/info.json
           touch _site/.nojekyll
           # Last guard: nothing made from the game, outside the release package check-release.mjs already read.
           bad="$(find _site -type f \( -iname '*.ff' -o -iname '*.iwd' -o -iname '*.iwi' -o -iname 'shaders.pack' \
