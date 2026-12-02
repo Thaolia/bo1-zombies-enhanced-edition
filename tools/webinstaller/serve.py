@@ -49,7 +49,8 @@ def latest_release():
     temporary = SERVED_ZIP + '.part'
     with urllib.request.urlopen(assets[0]['browser_download_url'], timeout=300) as response, open(temporary, 'wb') as f:
         shutil.copyfileobj(response, f)
-    return temporary, release['tag_name']
+    downloads = [{'name': a['name'], 'size': a['size'], 'url': a['browser_download_url']} for a in release['assets']]
+    return temporary, release['tag_name'], downloads
 
 
 def main():
@@ -64,14 +65,14 @@ def main():
 
     os.makedirs(RELEASE, exist_ok=True)
     if opts.release_zip:
-        temporary, tag = SERVED_ZIP + '.part', opts.tag
+        temporary, tag, downloads = SERVED_ZIP + '.part', opts.tag, []
         shutil.copyfile(opts.release_zip, temporary)
     else:
-        temporary, tag = latest_release()
+        temporary, tag, downloads = latest_release()
     subprocess.run(['node', os.path.join(HERE, 'check-release.mjs'), temporary], check=True)
     os.replace(temporary, SERVED_ZIP)
     with open(os.path.join(RELEASE, 'info.json'), 'w', encoding='utf-8') as f:
-        json.dump({'tag': tag}, f)
+        json.dump({'tag': tag, 'assets': downloads}, f)
 
     with ThreadingHTTPServer(('127.0.0.1', opts.port), partial(Handler, directory=HERE)) as server:
         print(f'Open http://127.0.0.1:{server.server_port}/ (Ctrl+C to stop)', flush=True)

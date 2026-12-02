@@ -278,6 +278,11 @@ async function compileShaders(pack, onProgress) {
       for (const worker of workers) {
         worker.onerror = event => reject(new Error(event.message || 'A shader compiler stopped.'));
         worker.onmessage = ({ data }) => {
+          // The compiler itself failed (no memory for an instance, uam.wasm missing), not uam on one shader.
+          if (data.fatal) {
+            reject(new Error(`A shader compiler stopped: ${data.error}`));
+            return;
+          }
           const { hash, stage } = shaders[data.index];
           if (data.dksh) compiled.push({ hash, stage, dksh: data.dksh });
           else failures.push(`${hash.toString(16).padStart(16, '0')}.${STAGES[stage]}: ${data.error}`);
@@ -430,14 +435,32 @@ async function install(toZip) {
   }
 }
 
+// The release's packages, as links to GitHub's downloads (release/info.json; none when serve.py was given a zip).
+function listDownloads(assets) {
+  const links = $('download-links');
+  const platforms = { windows: 'Windows', linux: 'Linux', switch: 'Switch', openbsd: 'OpenBSD' };
+  for (const { name, size, url } of Array.isArray(assets) ? assets : []) {
+    const platform = /_([a-z]+)\.(?:zip|tar\.gz)$/.exec(name)?.[1];
+    if (!platforms[platform] || !/^https:\/\/github\.com\//.test(url)) continue;
+    if (links.childElementCount) links.append(' · ');
+    const link = document.createElement('a');
+    link.href = url;
+    link.textContent = `${platforms[platform]} (${Math.round(size / 2 ** 20)} MB)`;
+    link.title = name;
+    links.append(link);
+  }
+  $('downloads').hidden = !links.childElementCount;
+}
+
 async function describeRelease() {
   const label = $('release-label');
   try {
     const info = await fetch(RELEASE_INFO, { cache: 'no-cache' });
     const head = await fetch(RELEASE_ZIP, { method: 'HEAD', cache: 'no-cache' });
     if (!head.ok) throw new Error();
-    const { tag } = info.ok ? await info.json() : {};
+    const { tag, assets } = info.ok ? await info.json() : {};
     label.textContent = tag ? `This page installs release ${tag}.` : 'This page installs the latest release.';
+    listDownloads(assets);
   } catch {
     label.textContent = 'No release is available on this site yet.';
   }
