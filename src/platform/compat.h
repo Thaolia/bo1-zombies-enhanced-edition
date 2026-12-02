@@ -48,9 +48,9 @@
 #define BO1_DECLSPEC_novtable
 #endif
 
-#if defined(__OpenBSD__) && defined(__cplusplus)
-// The engine's placement news rely on <new>, which libstdc++ pulls in through other headers and OpenBSD's libc++
-// does not.
+#if (defined(__OpenBSD__) || defined(__EMSCRIPTEN__)) && defined(__cplusplus)
+// The engine's placement news rely on <new>, which libstdc++ pulls in through other headers and libc++ (OpenBSD,
+// emscripten) does not.
 #include <new>
 #endif
 

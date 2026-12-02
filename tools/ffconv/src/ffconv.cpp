@@ -12,6 +12,10 @@
 // reports without writing. --verify walks the written zone back to 32-bit and requires the retail stream, byte for
 // byte. --shader-dir saves the D3D9 shaders, one file per bytecode hash (ff_shaders.h); --glsl-dir saves their
 // GLSL 4.60 translations (ff_glsl.h), for glslangValidator.
+//
+// The emscripten build (tools/webinstaller) drives the same conversion zone by zone through the ffconv_* exports at
+// the end of this file: the browser lists the install, and one module instance keeps the shaders of every zone for
+// the one shaders.pack, as --game does.
 
 #include <algorithm>
 #include <cctype>
@@ -524,3 +528,41 @@ int main(int argc, char **argv)
     }
     return 0;
 }
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+
+extern "C"
+{
+// `stem` is the zone's file name without .ff; languageDir is non-zero outside zone/common.
+EMSCRIPTEN_KEEPALIVE int ffconv_is_zombie_zone(const char *stem, int languageDir)
+{
+    return IsZombieZone(stem, languageDir != 0) ? 1 : 0;
+}
+
+// 0 when the zone was converted (and verified), 1 when it failed; the reason goes to stderr.
+EMSCRIPTEN_KEEPALIVE int ffconv_convert_zone(const char *input, const char *output, int verify)
+{
+    Options options;
+    options.verify = verify != 0;
+    options.detailed = false;
+    return ConvertZone(input, output, options) ? 0 : 1;
+}
+
+// Writes the shaders.pack of every zone converted so far; 0 when every shader translated.
+EMSCRIPTEN_KEEPALIVE int ffconv_write_pack(const char *path)
+{
+    std::vector<std::string> failures;
+    if (!ff::WriteShaderPack(path, failures))
+    {
+        std::fprintf(stderr, "ffconv: cannot write %s\n", path);
+        return 1;
+    }
+    std::printf("%s: %zu shaders translated, %zu left out\n", path, ff::CollectedShaderCount() - failures.size(),
+                failures.size());
+    for (const std::string &failure : failures)
+        std::fprintf(stderr, "  %s\n", failure.c_str());
+    return failures.empty() ? 0 : 1;
+}
+}
+#endif

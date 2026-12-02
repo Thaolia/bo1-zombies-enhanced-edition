@@ -3,10 +3,11 @@
 # shaders.dksh (tools/ffconv/gen/make_dksh_pack.py --uam): for Windows, where devkitPro ships none, and for Linux
 # without devkitPro (the Switch package's setup_switch.sh).
 #
-#   tools/uam/build.sh [windows] [linux]       default: both
+#   tools/uam/build.sh [windows] [linux] [wasm]       default: windows and linux
 #
 # Output: build/uam/windows/uam.exe (MinGW-w64, only KERNEL32 and msvcrt) and build/uam/linux/uam (statically
-# linked), with uam-LICENSE.txt beside each. The sources are uam's v1.1.0 tag, the version devkitPro's binary
+# linked), with uam-LICENSE.txt beside each. wasm builds build/uam/wasm/uam.mjs + uam.wasm with emscripten (emcc on
+# the PATH: source emsdk_env.sh), an ES module the browser installer (tools/webinstaller) runs once per shader. The sources are uam's v1.1.0 tag, the version devkitPro's binary
 # reports, fetched into $UAM_WORK (default ~/.cache/uam) and built there. Needs git, meson, ninja, bison, flex,
 # python3-mako, gcc/g++ and, for windows, the x86_64 MinGW-w64 toolchain (mingw-w64).
 set -euo pipefail
@@ -22,7 +23,9 @@ targets=("$@")
 for tool in git meson ninja bison flex; do
     command -v "$tool" > /dev/null || { echo "uam: $tool not found" >&2; exit 1; }
 done
-python3 -c 'import mako' 2> /dev/null || { echo "uam: python3's mako module not found (python3-mako)" >&2; exit 1; }
+# emsdk_env.sh puts its own python first, which lacks mako: meson runs the system one.
+PYTHON="$(command -v /usr/bin/python3 || command -v python3)"
+"$PYTHON" -c 'import mako' 2> /dev/null || { echo "uam: python3's mako module not found (python3-mako)" >&2; exit 1; }
 
 mkdir -p "$WORK"
 if [ "$(git -C "$WORK/src" rev-parse HEAD 2> /dev/null)" != "$COMMIT" ]; then
@@ -52,11 +55,35 @@ cpu = 'x86_64'
 endian = 'little'
 INI
 
+# Mesa's p_config.h finds the byte order from the CPU family and knows no wasm32. INVOKE_RUN=0 and EXIT_RUNTIME: the
+# installer calls main itself, once per fresh instance.
+EM_LINK="'-sMODULARIZE=1', '-sEXPORT_ES6=1', '-sENVIRONMENT=worker,node', '-sINVOKE_RUN=0', '-sEXIT_RUNTIME=1', \
+'-sALLOW_MEMORY_GROWTH=1', '-sFORCE_FILESYSTEM=1', '-sEXPORTED_RUNTIME_METHODS=FS,callMain'"
+cat > "$WORK/emscripten.ini" << INI
+[binaries]
+c = 'emcc'
+cpp = 'em++'
+ar = 'emar'
+strip = 'emstrip'
+
+[built-in options]
+c_args = ['-DPIPE_ARCH_LITTLE_ENDIAN']
+cpp_args = ['-DPIPE_ARCH_LITTLE_ENDIAN']
+c_link_args = [$EM_LINK]
+cpp_link_args = [$EM_LINK]
+
+[host_machine]
+system = 'emscripten'
+cpu_family = 'wasm32'
+cpu = 'wasm32'
+endian = 'little'
+INI
+
 build() { # <target> <meson setup options...>
     local target="$1"
     shift
     rm -rf "$WORK/build-$target"
-    meson setup "$@" "$WORK/build-$target" "$WORK/src" > "$WORK/setup-$target.log" \
+    PATH="$(dirname "$PYTHON"):$PATH" meson setup "$@" "$WORK/build-$target" "$WORK/src" > "$WORK/setup-$target.log" \
         || { tail -20 "$WORK/setup-$target.log" >&2; exit 1; }
     ninja -C "$WORK/build-$target" > "$WORK/build-$target.log" || { tail -20 "$WORK/build-$target.log" >&2; exit 1; }
 }
@@ -70,7 +97,17 @@ for t in "${targets[@]}"; do
     linux)
         build linux -Dc_link_args=-static -Dcpp_link_args=-static
         bin=uam ;;
-    *) echo "uam: unknown target '$t' (windows, linux)" >&2; exit 2 ;;
+    wasm)
+        command -v emcc > /dev/null || { echo "uam: emcc not found (source emsdk_env.sh)" >&2; exit 1; }
+        build wasm --cross-file "$WORK/emscripten.ini"
+        mkdir -p "$OUT/wasm"
+        # meson names it uam.js; with EXPORT_ES6 it is an ES module, which Node loads only as .mjs.
+        cp "$WORK/build-wasm/uam.js" "$OUT/wasm/uam.mjs"
+        cp "$WORK/build-wasm/uam.wasm" "$OUT/wasm/uam.wasm"
+        cp "$WORK/src/LICENSE" "$OUT/wasm/uam-LICENSE.txt"
+        echo "uam: $OUT/wasm/uam.mjs + uam.wasm ($(stat -c %s "$OUT/wasm/uam.wasm") bytes)"
+        continue ;;
+    *) echo "uam: unknown target '$t' (windows, linux, wasm)" >&2; exit 2 ;;
     esac
     mkdir -p "$OUT/$t"
     cp "$WORK/build-$t/$bin" "$OUT/$t/$bin"

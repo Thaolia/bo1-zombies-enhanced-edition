@@ -1,0 +1,3 @@
+# Built by build.py (WebAssembly converters) and fetched by serve.py or the Pages workflow (the release package).
+/generated/
+/release/

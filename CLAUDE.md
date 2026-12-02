@@ -10,6 +10,7 @@ Fork of `MisaDev4/bo1-zombies-decompiled` (remote `upstream`, branch `main`). Al
 | Port layers (platform, ffconv, renderer split) | `docs/ARCHITECTURE.md` |
 | Renderer backend contract and its review checklist | `docs/RENDERER.md` |
 | Vulkan backend and upscalers plan (FSR1, Arm ASR) | `docs/VULKAN.md` |
+| Browser installer for the Switch (wasm ffconv and uam, Pages workflow) | `tools/webinstaller/README.md` |
 | Upstream mod system | `mods/*/README.md`, `mods/mapkit/MAPKIT.md` |
 | libnx, devkitPro, Ryujinx and deko3d pitfalls | `.claude/rules/switch-homebrew.md` (always loaded) |
 | Dedicated server and headless client tests | `.claude/rules/server-test-processes.md` (always loaded) |

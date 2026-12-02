@@ -390,6 +390,12 @@ static_assert(sizeof(CONTEXT) == 912, "CONTEXT must keep the Windows ARM64 layou
 #define CONTEXT_ARM64 0x00400000L
 #define CONTEXT_CONTROL (CONTEXT_ARM64 | 0x00000001L)
 #define CONTEXT_INTEGER (CONTEXT_ARM64 | 0x00000002L)
+#elif defined(__wasm__)
+// WebAssembly has no thread context to capture; only declarations (ffconv's browser build) name the type.
+typedef struct _CONTEXT
+{
+    DWORD ContextFlags;
+} CONTEXT;
 #else
 #error "windows.h shim: no CONTEXT for this architecture"
 #endif

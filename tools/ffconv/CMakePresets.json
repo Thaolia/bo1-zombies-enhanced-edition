@@ -10,9 +10,19 @@
       "toolchainFile": "${sourceDir}/../toolchains/mingw-i686-gcc.cmake",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" },
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "ffconv-wasm",
+      "displayName": "ffconv, emscripten wasm32 (the browser installer's converter, tools/webinstaller)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/../../build/ffconv-wasm",
+      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
     }
   ],
   "buildPresets": [
-    { "name": "ffconv", "configurePreset": "ffconv" }
+    { "name": "ffconv", "configurePreset": "ffconv" },
+    { "name": "ffconv-wasm", "configurePreset": "ffconv-wasm" }
   ]
 }
