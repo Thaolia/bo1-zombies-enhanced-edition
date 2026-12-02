@@ -66,7 +66,10 @@ not.
 
 ## ffconv (phase 2)
 `tools/ffconv` is a 32-bit Windows tool (MinGW, `tools/ffconv/CMakePresets.json`) that turns the retail zones into
-`IWffs` zones and one `shaders.pack`. It never writes to the install.
+`IWffs` zones and one `shaders.pack`. It never writes to the install. The same sources also build for
+`wasm32-unknown-emscripten` (preset `ffconv-wasm`, through the posix shim) for the browser installer
+(`tools/webinstaller/README.md`). That build checks every streamed type against the i686 layouts
+(`layouts.py --check-wasm32`) and writes the same zones and pack as the `.exe`.
 
 - **Walk**: the engine's own `db_load.cpp`, copied at build time by `gen/transform_db_load.py` with typed hooks:
   each `Load_Stream` passes the `var*` global it streams from.

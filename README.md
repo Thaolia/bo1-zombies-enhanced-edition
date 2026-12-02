@@ -51,8 +51,10 @@ French version: `README.fr.md`. The full, detailed reference is [below](#detaile
 1. **Get a package.** Build one with `tools/make_dist.sh` (see [Packages](#packages) below). A GitHub release
    holds the same packages without game files.
 2. **Add your game files.** With a package that has no game files, ZmClient's *Setup* view copies them from
-   your Black Ops install and converts the zones. On the Switch, `Setup-Switch.bat` (Windows) or
-   `./setup_switch.sh` (Linux) completes the SD card folder.
+   your Black Ops install and converts the zones. On the Switch, the
+   [web installer](https://thaolia.github.io/bo1-zombies-enhanced-edition/) does it in the browser (Chrome or Edge:
+   straight to the SD card; any browser: a ZIP), or `Setup-Switch.bat` (Windows) / `./setup_switch.sh` (Linux) from
+   the release package completes the SD card folder.
 3. **Play.**
    - **Windows / Linux**: run `zmclient`, or `Play.bat` / `play.sh`.
    - **Switch**: launch the `.nro` in application mode (hold R while starting a game). The start menu picks the
@@ -287,7 +289,10 @@ the windows and linux ones with ZmClient's Setup view, from their own Black Ops.
 `Setup-Switch.bat ["<install>"]` on Windows, `./setup_switch.sh <install>` on Linux. They copy `localization.txt` and
 `main/*.iwd`, convert the zones with `ffconv` (through wine or WSL on Linux), and compile `shaders.dksh` with `uam` and
 `make_dksh_pack` (a Nuitka `.exe` on Windows, `python3` on Linux; `tools/uam/build.sh` builds both uams,
-`tools/switch_setup/build.sh` the `.exe`).
+`tools/switch_setup/build.sh` the `.exe`). The web installer (`tools/webinstaller`, published on GitHub Pages by the
+*Installer pages* workflow) does the same in the browser with WebAssembly builds of `ffconv` and `uam`, and takes the
+`.nro` and `mods/` from the newest release's switch package; see
+[tools/webinstaller/README.md](tools/webinstaller/README.md).
 
     tools/make_dist.sh                       # windows, linux and switch
     tools/make_dist.sh switch linux          # some

@@ -22,6 +22,12 @@ checks that layout against --target64's. It needs --devkitpro (the devkitPro roo
 
     tools/ffconv/gen/layouts.py --check-switch --devkitpro /opt/devkitpro --posix-dxsdk BUILD/dxsdk --stamp FILE
 
+--check-wasm32 checks the other side: ffconv's browser build (wasm32, emscripten) walks retail zones with its own
+32-bit structs, so it parses db_load.cpp as that build compiles it (the posix shim, emscripten's musl and libc++) and
+checks that the tables it gives equal --target32's. It needs --emscripten-sysroot besides --posix-dxsdk and --stamp.
+
+    tools/ffconv/gen/layouts.py --check-wasm32 --emscripten-sysroot SYSROOT --posix-dxsdk BUILD/dxsdk --stamp FILE
+
 A type the tables cannot describe (a base class, a size that differs for another reason than pointers or a listed
 widened integer) stops the generator with its name: ffconv must never guess a layout. A union mixing pointers with
 wider data becomes an opaque leaf, which ffconv rejects if the loader ever streams it as a whole.
@@ -117,6 +123,24 @@ def parse_switch(devkitpro, posix_dxsdk):
     errors = [d for d in tu.diagnostics if d.severity >= ci.Diagnostic.Error]
     if errors:
         raise LayoutError(f'aarch64-none-elf: {errors[0]} ({len(errors)} errors)')
+    return tu
+
+
+def parse_wasm32(sysroot, posix_dxsdk):
+    """db_load.cpp as ffconv's emscripten build compiles it (tools/ffconv/CMakeLists.txt): the posix shim, musl and
+    libc++ from emscripten's sysroot. libclang has no -msse2 for wasm32; emcc's own defines stand in for it."""
+    posix = os.path.join(ROOT, 'src/platform/posix')
+    res = resource_dir()
+    args = ['-x', 'c++', '-std=gnu++20', '--target=wasm32-unknown-emscripten', '-include',
+            os.path.join(ROOT, 'src/platform/compat.h'), '-w', '-DBO1_MP', '-DBO1_OFFLINE', '-DSTEAM_API_NODLL',
+            '-D__RADINEXE__', '-D__EMSCRIPTEN__', '-D_GNU_SOURCE', '-D__SSE__', '-D__SSE2__', f'-I{ROOT}',
+            f'-I{ROOT}/src', f'-I{ROOT}/src/libs', f'-I{posix}/include', f'-I{posix}/include_cased', f'-I{posix_dxsdk}',
+            '-nostdinc', '-isystem', f'{sysroot}/include/compat', '-isystem', f'{sysroot}/include/c++/v1', '-isystem',
+            f'{res}/include', '-isystem', f'{sysroot}/include', '-ferror-limit=0', '-resource-dir', res]
+    tu = ci.Index.create().parse(os.path.join(ROOT, 'src/database/db_load.cpp'), args=args)
+    errors = [d for d in tu.diagnostics if d.severity >= ci.Diagnostic.Error]
+    if errors:
+        raise LayoutError(f'wasm32-unknown-emscripten: {errors[0]} ({len(errors)} errors)')
     return tu
 
 
@@ -426,19 +450,30 @@ def main():
                         help='check the Switch ABI (devkitA64 aarch64-none-elf) against --target64 instead')
     parser.add_argument('--devkitpro', default=os.environ.get('DEVKITPRO', '/opt/devkitpro'),
                         help='with --check-switch: the devkitPro root (its devkitA64 headers and libnx)')
+    parser.add_argument('--check-wasm32', action='store_true',
+                        help='check the 32-bit side of ffconv\'s emscripten build against --target32 instead')
+    parser.add_argument('--emscripten-sysroot', help='with --check-wasm32: emscripten\'s sysroot (cache/sysroot)')
     parser.add_argument('--posix-dxsdk', help='with --check-*: the D3D9 headers the posix/switch build copied')
     parser.add_argument('--stamp', help='with --check-*: touched when the tables are equal')
     opts = parser.parse_args()
-    if sum((bool(opts.out), bool(opts.check_target64), bool(opts.check_switch))) != 1:
-        parser.error('give exactly one of --out, --check-target64, --check-switch')
-    checking = opts.check_target64 or opts.check_switch
+    if sum((bool(opts.out), bool(opts.check_target64), bool(opts.check_switch), bool(opts.check_wasm32))) != 1:
+        parser.error('give exactly one of --out, --check-target64, --check-switch, --check-wasm32')
+    checking = opts.check_target64 or opts.check_switch or opts.check_wasm32
     if checking and not (opts.posix_dxsdk and opts.stamp):
-        parser.error('--check-target64 / --check-switch need --posix-dxsdk and --stamp')
+        parser.error('--check-target64 / --check-switch / --check-wasm32 need --posix-dxsdk and --stamp')
+    if opts.check_wasm32 and not opts.emscripten_sysroot:
+        parser.error('--check-wasm32 needs --emscripten-sysroot')
     tu32, tu64 = parse(opts.target32, opts.dxsdk), parse(opts.target64, opts.dxsdk)
-    label = opts.check_target64 or 'aarch64-none-elf (Switch)'
+    if opts.check_wasm32:
+        label, reference = 'wasm32-unknown-emscripten (ffconv in the browser)', opts.target32
+    else:
+        label, reference = opts.check_target64 or 'aarch64-none-elf (Switch)', opts.target64
     try:
         tables = build(tu32, tu64)
-        if checking:
+        if opts.check_wasm32:
+            tu_check = parse_wasm32(opts.emscripten_sysroot, opts.posix_dxsdk)
+            checked = build(tu_check, tu64)
+        elif checking:
             tu_check = parse_posix(opts.check_target64, opts.posix_dxsdk) if opts.check_target64 \
                 else parse_switch(opts.devkitpro, opts.posix_dxsdk)
             checked = build(tu32, tu_check)
@@ -449,10 +484,10 @@ def main():
         differ = sorted(set(tables) ^ set(checked)) + [n for n in tables if n in checked and tables[n] != checked[n]]
         if differ:
             print(f'layouts.py: {len(differ)} streamed types lay out differently on {label} than on '
-                  f'{opts.target64}, so its build cannot read those zones: {", ".join(differ[:20])}', file=sys.stderr)
+                  f'{reference}, so its build cannot read those zones: {", ".join(differ[:20])}', file=sys.stderr)
             return 1
         with open(opts.stamp, 'w', encoding='utf-8') as f:
-            f.write(f'{len(tables)} streamed types lay out the same on {label} and {opts.target64}\n')
+            f.write(f'{len(tables)} streamed types lay out the same on {label} and {reference}\n')
         if opts.depfile:
             write_depfile(opts.depfile, opts.stamp, (tu32, tu64, tu_check))
         return 0

@@ -1,0 +1,118 @@
+# Publishes the Switch web installer (tools/webinstaller) on the repository's GitHub Pages site.
+#
+# Started by hand only (Actions > Installer pages > Run workflow), after a release: the Release workflow publishes
+# with the GITHUB_TOKEN, whose events start no other workflow. Pages must be enabled with "GitHub Actions" as source.
+#
+# The site holds the page, the WebAssembly converters built here (ffconv, uam) and the Switch package of a release,
+# copied to the same origin so the page can read it. It holds NO file of the game (CLAUDE.md: never upload game data):
+# the player's browser converts their own Black Ops on their own machine. The checks below refuse a package or a site
+# that would carry any.
+name: Installer pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release whose Switch package the page installs (empty: the newest published release)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  DXSDK_URL: https://download.microsoft.com/download/A/E/7/AE743F1F-632B-4809-87A9-AA1BB3458E31/DXSDK_Jun10.exe
+  EMSDK_VERSION: 4.0.20
+
+jobs:
+  build:
+    name: Build the site
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Only the headers are used (ffconv's layout tables and its three D3D9 headers); nothing of the SDK is published.
+      - name: DirectX SDK cache
+        id: dxsdk
+        uses: actions/cache@v4
+        with:
+          path: dxsdk
+          key: dxsdk-jun10-v1
+      - name: Download and extract the DirectX SDK
+        if: steps.dxsdk.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q p7zip-full
+          curl -fsSL -o DXSDK_Jun10.exe "$DXSDK_URL"
+          7z x -y -oraw DXSDK_Jun10.exe > /dev/null
+          inc="$(find raw -maxdepth 3 -type d -name Include | head -1)"
+          [ -n "$inc" ] || { echo "no Include/ in the SDK"; exit 1; }
+          root="$(dirname "$inc")"
+          mkdir dxsdk
+          cp -r "$root/Include" "$root/Lib" "$root/Redist" dxsdk/
+          rm -rf raw DXSDK_Jun10.exe
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          # mingw-w64: layouts.py parses the retail structs for i686-w64-mingw32 (the reference of the wasm32 check)
+          # meson, bison, flex, python3-mako: uam (tools/uam/build.sh)
+          sudo apt-get install -y -q ninja-build cmake python3 mingw-w64 meson bison flex python3-mako
+          tools/ci/install_llvm.sh 21
+      - name: emsdk
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_VERSION"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_VERSION"
+      - name: Build the WebAssembly converters
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          python3 tools/webinstaller/build.py --dxsdk "$GITHUB_WORKSPACE/dxsdk"
+      - name: Switch package of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          # The releases are pre-releases, which "latest" skips: take the newest published one.
+          [ -n "$TAG" ] || TAG="$(gh release list --exclude-drafts --limit 1 --json tagName -q '.[0].tagName')"
+          [ -n "$TAG" ] || { echo "no published release"; exit 1; }
+          gh release download "$TAG" --pattern '*_switch.zip' --dir dl
+          [ "$(ls dl | wc -l)" -eq 1 ] || { echo "release $TAG: expected one Switch package"; ls dl; exit 1; }
+          node tools/webinstaller/check-release.mjs dl/*_switch.zip
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+      - name: Assemble the site
+        run: |
+          w=tools/webinstaller
+          mkdir -p _site/generated _site/release
+          cp $w/index.html $w/style.css $w/app.js $w/sw.js $w/release.mjs $w/zip-writer.mjs $w/dkshpack.mjs \
+              $w/uam-compiler.mjs $w/ffconv-worker.mjs $w/uam-worker.mjs _site/
+          cp $w/generated/ffconv.mjs $w/generated/ffconv.wasm $w/generated/uam.mjs $w/generated/uam.wasm \
+              $w/generated/uam-LICENSE.txt _site/generated/
+          cp dl/*_switch.zip _site/release/BO1Zombies_switch.zip
+          printf '{"tag": "%s"}\n' "$TAG" > _site/release/info.json
+          touch _site/.nojekyll
+          # Last guard: nothing made from the game, outside the release package check-release.mjs already read.
+          bad="$(find _site -type f \( -iname '*.ff' -o -iname '*.iwd' -o -iname '*.iwi' -o -iname 'shaders.pack' \
+              -o -iname 'shaders.dksh' -o -iname 'localization.txt' \))"
+          [ -z "$bad" ] || { echo "game data in the site:"; echo "$bad"; exit 1; }
+          find _site -type f -printf '%s\t%p\n' | sort -k2
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

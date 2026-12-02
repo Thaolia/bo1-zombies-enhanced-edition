@@ -1112,6 +1112,9 @@ YOUR Call of Duty: Black Ops (PC, Steam), what it needs in switch/bo1zm/:
   shaders.dksh (shaders.pack compiled by uam, deko3d's shader compiler).
 Your install is only read. Allow about 8 GB of disk and 10 to 15 minutes.
 
+BROWSER     https://thaolia.github.io/bo1-zombies-enhanced-edition/ does the same with nothing to install
+            (your game stays on your PC): Chrome or Edge write switch/bo1zm/ straight to the SD card,
+            any browser can save it as a ZIP. The scripts below are the alternative.
 WINDOWS     double-click Setup-Switch.bat (Steam install in its default folder), or from a command
             line: Setup-Switch.bat "D:\Games\Call of Duty Black Ops"  (the folder of BlackOps.exe).
 LINUX       ./setup_switch.sh "/path/to/Call of Duty Black Ops"
@@ -1142,6 +1145,9 @@ VOTRE Call of Duty: Black Ops (PC, Steam), ce qu'il lui faut dans switch/bo1zm/ 
   shaders.dksh (shaders.pack compilé par uam, le compilateur de shaders de deko3d).
 Votre installation n'est que lue. Comptez environ 8 Go sur le disque et 10 à 15 minutes.
 
+NAVIGATEUR  https://thaolia.github.io/bo1-zombies-enhanced-edition/ fait la même chose sans rien installer (votre
+            jeu reste sur votre PC) : Chrome ou Edge écrivent switch/bo1zm/ directement sur la carte SD, tout
+            navigateur peut l'enregistrer en ZIP. Les scripts ci-dessous sont l'autre solution.
 WINDOWS     double-cliquez Setup-Switch.bat (installation Steam à son emplacement par défaut), ou en ligne de
             commande : Setup-Switch.bat "D:\Jeux\Call of Duty Black Ops"  (le dossier de BlackOps.exe).
 LINUX       ./setup_switch.sh "/chemin/vers/Call of Duty Black Ops"

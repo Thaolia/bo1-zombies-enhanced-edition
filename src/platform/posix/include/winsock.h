@@ -11,6 +11,9 @@
 #include <netdb.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#if defined(__EMSCRIPTEN__)
+#include <sys/types.h> // u_long: musl declares it there, and glibc's socket headers pull it in
+#endif
 #if defined(__OpenBSD__)
 #include <unistd.h> // gethostname: glibc's headers pull it in, OpenBSD's do not
 #endif

@@ -53,8 +53,10 @@ Version anglaise : `README.md`. La référence complète et détaillée se trouv
 1. **Procurez-vous un paquet.** Construisez-le avec `tools/make_dist.sh` (voir [Paquets prêts à
    copier](#paquets-prêts-à-copier) plus bas). Une release GitHub contient les mêmes paquets, sans fichiers du jeu.
 2. **Ajoutez vos fichiers du jeu.** Avec un paquet sans fichiers du jeu, la vue *Installation* de ZmClient les copie
-   depuis votre installation de Black Ops et convertit les zones. Sur Switch, `Setup-Switch.bat` (Windows) ou
-   `./setup_switch.sh` (Linux) complète le dossier de la carte SD.
+   depuis votre installation de Black Ops et convertit les zones. Sur Switch,
+   l'[installeur web](https://thaolia.github.io/bo1-zombies-enhanced-edition/) le fait dans le navigateur (Chrome ou
+   Edge : directement sur la carte SD ; tout navigateur : un ZIP), sinon `Setup-Switch.bat` (Windows) ou
+   `./setup_switch.sh` (Linux), fournis dans le paquet de la release, complète le dossier de la carte SD.
 3. **Jouez.**
    - **Windows / Linux** : lancez `zmclient`, ou `Play.bat` / `play.sh`.
    - **Switch** : lancez le `.nro` en mode application (gardez R appuyé en lançant un jeu). Le menu de démarrage
@@ -369,7 +371,9 @@ l'installation du joueur (`tools/switch_setup`) : `Setup-Switch.bat ["<installat
 `./setup_switch.sh <installation>` sous Linux. Ils copient `localization.txt` et `main/*.iwd`, convertissent les zones
 avec `ffconv` (par wine ou WSL sous Linux) et compilent `shaders.dksh` avec `uam` et `make_dksh_pack` (un `.exe` Nuitka
 sous Windows, `python3` sous Linux ; `tools/uam/build.sh` construit les deux uam, `tools/switch_setup/build.sh` le
-`.exe`).
+`.exe`). L'installeur web (`tools/webinstaller`, publié sur GitHub Pages par le workflow *Installer pages*) fait la
+même chose dans le navigateur avec des builds WebAssembly de `ffconv` et `uam`, et prend le `.nro` et `mods/` dans le
+paquet switch de la release la plus récente ; voir [tools/webinstaller/README.fr.md](tools/webinstaller/README.fr.md).
 
     tools/make_dist.sh                       # les trois
     tools/make_dist.sh switch linux          # une partie
